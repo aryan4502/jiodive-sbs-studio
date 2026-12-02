@@ -1,5 +1,3 @@
-import { LineEdit } from "std-widgets.slint";
-
 component GlassCard inherits Rectangle {
     background: @linear-gradient(160deg, #161C29D9 0%, #0F141ECC 100%);
     border-color: #FFFFFF22;
@@ -239,13 +237,17 @@ export component AppWindow inherits Window {
     in-out property <float> current-time-secs: 0.0;
     in property <string> current-time-str: "00:00:00";
 
-    // Settings & OTA Updates
+    // Settings & OTA Updates (repo hidden internally)
     in-out property <bool> show-settings: false;
-    in property <string> app-version: "v1.0.0";
-    in-out property <string> github-repo: "aryan4502/jiodive-sbs-studio";
-    in property <string> update-status-text: "Click 'Check for Updates' to check GitHub Releases.";
+    in property <string> app-version: "v1.0.2";
+    in property <string> update-status-text: "Click 'Check for Updates' to check for new versions.";
+    in property <string> update-version-size-str: "";
+    in property <string> update-notes-str: "";
     in property <bool> update-checking: false;
     in property <bool> update-available: false;
+    in property <bool> update-downloading: false;
+    in property <float> update-download-progress: 0.0;
+    in property <string> update-download-status: "";
 
     // Callbacks
     callback select-movie-clicked();
@@ -1054,8 +1056,8 @@ export component AppWindow inherits Window {
         }
     }
 
-    // SETTINGS & OTA UPDATES MODAL OVERLAY
-    if show-settings: Rectangle {
+    // SETTINGS MODAL OVERLAY (when no mandatory lock is active)
+    if show-settings && !update-available: Rectangle {
         width: parent.width;
         height: parent.height;
         background: #05070BCC;
@@ -1066,20 +1068,20 @@ export component AppWindow inherits Window {
 
         GlassCard {
             width: 460px;
-            height: 290px;
+            height: 250px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
 
             TouchArea { }
 
             VerticalLayout {
-                padding: 20px;
+                padding: 22px;
                 spacing: 12px;
 
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: "SETTINGS & OTA UPDATES";
+                        text: "SETTINGS & UPDATES";
                         color: #F8FAFC;
                         font-size: 13px;
                         font-weight: 700;
@@ -1096,32 +1098,24 @@ export component AppWindow inherits Window {
                 }
 
                 InnerGlass {
-                    height: 62px;
+                    vertical-stretch: 1;
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
-                        Text { text: "GITHUB REPOSITORY (OWNER/REPO)"; color: #64748B; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
-                        LineEdit {
-                            text <=> github-repo;
-                            font-size: 12px;
+                        padding: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: "Installed Version: " + app-version + "  (Pixel 9a First Preset Built-in)";
+                            color: #7DD3FC;
+                            font-size: 11px;
+                            font-weight: 600;
                         }
-                    }
-                }
-
-                InnerGlass {
-                    height: 62px;
-                    VerticalLayout {
-                        padding: 10px;
                         Text {
                             text: update-status-text;
-                            color: update-available ? #34D399 : #CBD5E1;
+                            color: #CBD5E1;
                             font-size: 11px;
                             wrap: word-wrap;
                         }
                     }
                 }
-
-                Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -1132,17 +1126,116 @@ export component AppWindow inherits Window {
                         enabled: !update-checking;
                         clicked => { root.check-update-clicked(); }
                     }
-                    if update-available: VisionButton {
-                        horizontal-stretch: 1;
-                        label: "Download & Update";
-                        primary: true;
-                        clicked => { root.install-update-clicked(); }
-                    }
                     VisionButton {
-                        width: 78px;
+                        width: 84px;
                         label: "Close";
                         clicked => { show-settings = false; }
                     }
+                }
+            }
+        }
+    }
+
+    // FULL-SCREEN MANDATORY UPDATE LOCK SCREEN (covers entire app when an update is available)
+    if update-available: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #05070BE8;
+
+        // Absorb all clicks so user cannot bypass update screen
+        TouchArea { }
+
+        GlassCard {
+            width: 520px;
+            height: 330px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "NEW UPDATE AVAILABLE";
+                        color: #F59E0B;
+                        font-size: 14px;
+                        font-weight: 700;
+                        letter-spacing: 1.4px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 7px;
+                        background: #10B98122;
+                        border-width: 1px;
+                        border-color: #10B98166;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: update-version-size-str;
+                                color: #34D399;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "A new version of JioDive SBS Studio is ready. Please download and install it to continue.";
+                    color: #CBD5E1;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                InnerGlass {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "WHAT'S RESOLVED IN THIS UPDATE"; color: #64748B; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                        Text {
+                            text: update-notes-str == "" ? "Performance, stability, and VR calibration improvements." : update-notes-str;
+                            color: #F1F5F9;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if update-downloading: VerticalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        height: 8px;
+                        background: #07090F;
+                        border-radius: 4px;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: parent.width * Math.clamp(update-download-progress, 0.0, 1.0);
+                            background: @linear-gradient(90deg, #38BDF8 0%, #10B981 100%);
+                            border-radius: 4px;
+                        }
+                    }
+                    Text {
+                        text: update-download-status;
+                        color: #7DD3FC;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                }
+
+                VisionButton {
+                    height: 40px;
+                    label: update-downloading ? "Downloading Update..." : "Download & Update Now";
+                    primary: true;
+                    enabled: !update-downloading;
+                    clicked => { root.install-update-clicked(); }
                 }
             }
         }

@@ -33,6 +33,7 @@ struct AppState {
     preview_gen: Arc<AtomicU64>,
     active_ffmpeg_pid: Arc<AtomicU32>,
     pending_update_url: Option<String>,
+    pending_update_size: u64,
 }
 
 fn read_options(ui: &AppWindow, state: &AppState) -> ConvertOptions {
@@ -294,6 +295,7 @@ fn main() -> Result<(), slint::PlatformError> {
         preview_gen: Arc::new(AtomicU64::new(0)),
         active_ffmpeg_pid: Arc::new(AtomicU32::new(0)),
         pending_update_url: None,
+        pending_update_size: 0,
     }));
 
     // Real OS RAM & CPU telemetry (App + active FFmpeg child process)
@@ -782,32 +784,71 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Check & Install OTA Updates from GitHub Releases
+    // Automatic background OTA check on startup (shows full-screen lock if update is available)
+    {
+        let ui_bg = ui.as_weak();
+        let state_bg = state.clone();
+        std::thread::spawn(move || {
+            if let Ok(info) = updater::check_github_update(env!("CARGO_PKG_VERSION")) {
+                if info.has_update {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_bg.upgrade() {
+                            {
+                                let mut st = state_bg.lock().unwrap();
+                                st.pending_update_url = Some(info.download_url);
+                                st.pending_update_size = info.size_bytes;
+                            }
+                            let size_str = if info.size_bytes > 0 {
+                                format_size(info.size_bytes)
+                            } else {
+                                "Unknown size".to_string()
+                            };
+                            ui.set_update_version_size_str(
+                                format!("{}  •  {size_str}", info.latest_version).into(),
+                            );
+                            ui.set_update_notes_str(info.notes.into());
+                            ui.set_update_available(true);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // Check & Install OTA Updates from Settings
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
         ui.on_check_update_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let repo = ui.get_github_repo().to_string();
             ui.set_update_checking(true);
-            ui.set_update_available(false);
-            ui.set_update_status_text("Checking GitHub Releases...".into());
+            ui.set_update_status_text("Checking for updates...".into());
 
             let ui_bg = ui.as_weak();
             let state_bg = state.clone();
             std::thread::spawn(move || {
-                let res = updater::check_github_update(&repo, env!("CARGO_PKG_VERSION"));
+                let res = updater::check_github_update(env!("CARGO_PKG_VERSION"));
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_bg.upgrade() else { return };
                     ui.set_update_checking(false);
                     match res {
                         Ok(info) => {
                             if info.has_update {
-                                state_bg.lock().unwrap().pending_update_url = Some(info.download_url);
-                                ui.set_update_available(true);
-                                ui.set_update_status_text(
-                                    format!("Update {} available! {}", info.latest_version, info.notes).into(),
+                                {
+                                    let mut st = state_bg.lock().unwrap();
+                                    st.pending_update_url = Some(info.download_url);
+                                    st.pending_update_size = info.size_bytes;
+                                }
+                                let size_str = if info.size_bytes > 0 {
+                                    format_size(info.size_bytes)
+                                } else {
+                                    "Unknown size".to_string()
+                                };
+                                ui.set_update_version_size_str(
+                                    format!("{}  •  {size_str}", info.latest_version).into(),
                                 );
+                                ui.set_update_notes_str(info.notes.into());
+                                ui.set_update_available(true);
                             } else {
                                 ui.set_update_status_text(
                                     format!("You are on the latest version ({}).", info.latest_version).into(),
@@ -827,15 +868,31 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = state.clone();
         ui.on_install_update_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            let url = state.lock().unwrap().pending_update_url.clone();
+            let (url, total_size) = {
+                let st = state.lock().unwrap();
+                (st.pending_update_url.clone(), st.pending_update_size)
+            };
             let Some(url) = url else { return };
-            ui.set_update_status_text("Downloading update & restarting...".into());
+            ui.set_update_downloading(true);
+            ui.set_update_download_progress(0.0);
+            ui.set_update_download_status("Starting download...".into());
             let ui_bg = ui.as_weak();
             std::thread::spawn(move || {
-                if let Err(e) = updater::download_and_apply_update(&url) {
+                let ui_prog = ui_bg.clone();
+                let res = updater::download_and_apply_update(&url, total_size, move |dp| {
+                    let ui_inner = ui_prog.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_inner.upgrade() {
+                            ui.set_update_download_progress(dp.progress);
+                            ui.set_update_download_status(dp.status.into());
+                        }
+                    });
+                });
+                if let Err(e) = res {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_bg.upgrade() {
-                            ui.set_update_status_text(e.into());
+                            ui.set_update_downloading(false);
+                            ui.set_update_download_status(e.into());
                         }
                     });
                 }
