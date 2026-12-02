@@ -1,6 +1,6 @@
 [package]
 name = "jiodive-sbs-studio"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2021"
 description = "Native Rust + Slint desktop application for converting movies to JioDive 90-degree FOV Side-by-Side (SBS) VR format."
 

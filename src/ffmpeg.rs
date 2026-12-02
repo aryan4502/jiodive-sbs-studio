@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -70,12 +70,12 @@ pub fn available_disk_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AudioTrackInfo {
     pub label: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MovieInfo {
     pub path: PathBuf,
     pub filename: String,
@@ -110,7 +110,7 @@ impl GpuCapabilities {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConvertOptions {
     pub device_preset: i32,       // 0 = Pixel 9a, 1 = 1080p Phone, 2 = 2K QHD+
     pub cinema_zoom: bool,
@@ -537,6 +537,94 @@ fn set_prevent_sleep(prevent: bool) {
 #[cfg(not(windows))]
 fn set_prevent_sleep(_prevent: bool) {}
 
+#[cfg(windows)]
+pub fn suspend_or_resume_pid(pid: u32, suspend: bool) {
+    if pid == 0 {
+        return;
+    }
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn CloseHandle(hObject: isize) -> i32;
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(ProcessHandle: isize) -> i32;
+        fn NtResumeProcess(ProcessHandle: isize) -> i32;
+    }
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+    unsafe {
+        let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        if handle != 0 {
+            if suspend {
+                NtSuspendProcess(handle);
+            } else {
+                NtResumeProcess(handle);
+            }
+            CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn suspend_or_resume_pid(_pid: u32, _suspend: bool) {}
+
+pub fn notify_completion(title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        let t = title.replace('\'', "''");
+        let b = body.replace('\'', "''");
+        let ps = format!(
+            "[System.Media.SystemSounds]::Asterisk.Play(); \
+             [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+             $nodes = $xml.GetElementsByTagName('text'); \
+             $nodes[0].AppendChild($xml.CreateTextNode('{t}')) | Out-Null; \
+             $nodes[1].AppendChild($xml.CreateTextNode('{b}')) | Out-Null; \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('JioDive SBS Studio').Show($toast)"
+        );
+        let mut cmd = Command::new("powershell");
+        apply_background_flags(&mut cmd);
+        let _ = cmd.args(["-NoProfile", "-Command", &ps]).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+    }
+}
+
+pub fn concat_segments(ffmpeg_path: &Path, parts: &[PathBuf], final_out: &Path) -> Result<(), String> {
+    let list_path = std::env::temp_dir().join(format!("jiodive_concat_{}.txt", std::process::id()));
+    let mut contents = String::new();
+    for p in parts {
+        let s = p.to_string_lossy().replace('\'', "'\\''");
+        contents.push_str(&format!("file '{s}'\n"));
+    }
+    std::fs::write(&list_path, contents).map_err(|e| format!("Failed to write concat list: {e}"))?;
+
+    let mut cmd = Command::new(ffmpeg_path);
+    apply_background_flags(&mut cmd);
+    cmd.args(["-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list_path)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(final_out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let status = cmd
+        .status()
+        .map_err(|e| format!("Failed to merge resumed segments: {e}"))?;
+    let _ = std::fs::remove_file(&list_path);
+    if status.success() {
+        for p in parts {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    } else {
+        Err("Failed to merge resumed segments.".to_string())
+    }
+}
+
 fn run_encode_with_encoder<F>(
     ffmpeg_path: &Path,
     movie: &MovieInfo,
@@ -545,7 +633,9 @@ fn run_encode_with_encoder<F>(
     safe_sub_path: Option<&Path>,
     encoder: &str,
     sample_start_secs: Option<f64>,
+    resume_from_secs: Option<f64>,
     cancel_flag: Arc<AtomicBool>,
+    save_stop_flag: Arc<AtomicBool>,
     active_ffmpeg_pid: Arc<AtomicU32>,
     on_progress: &mut F,
 ) -> Result<(), String>
@@ -559,14 +649,17 @@ where
     apply_background_flags(&mut cmd);
     cmd.arg("-y");
 
-    // Hardware decode acceleration when using GPU encoder so CPU isn't pegged on 1080p HEVC
     if encoder != "libx264" {
         cmd.args(["-hwaccel", "auto"]);
     }
 
+    let offset_secs = resume_from_secs.unwrap_or(0.0);
     let target_duration = if let Some(ss) = sample_start_secs {
         cmd.args(["-ss", &format!("{ss:.2}")]);
         30.0
+    } else if offset_secs > 0.5 {
+        cmd.args(["-ss", &format!("{offset_secs:.2}")]);
+        (movie.duration_secs - offset_secs).max(1.0)
     } else {
         movie.duration_secs.max(1.0)
     };
@@ -621,15 +714,17 @@ where
     }
 
     // Stereo downmix (-ac 2) ensures 5.1/7.1 movie dialogue is loud and clear in JioDive earphones
-    cmd.args([
-        "-ac", "2",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-movflags", "+faststart",
-        "-threads", &threads,
-        "-progress", "pipe:1",
-        "-nostats",
-    ])
+    let is_mp4 = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("mp4"))
+        .unwrap_or(true);
+
+    cmd.args(["-ac", "2", "-c:a", "aac", "-b:a", "192k"]);
+    if is_mp4 {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.args(["-threads", &threads, "-progress", "pipe:1", "-nostats"])
     .arg(output_path)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
@@ -672,6 +767,13 @@ where
             let _ = std::fs::remove_file(output_path);
             return Err("Export cancelled".to_string());
         }
+        if save_stop_flag.load(Ordering::Relaxed) {
+            // Graceful stop? Wait: killing mid-mp4 loses moov unless mkv; we use .mkv for checkpoint parts!
+            let _ = child.kill();
+            let _ = child.wait();
+            active_ffmpeg_pid.store(0, Ordering::SeqCst);
+            return Err("Export paused for resume".to_string());
+        }
 
         let Ok(line) = line else { break };
         if let Some(v) = line.strip_prefix("fps=") {
@@ -686,11 +788,18 @@ where
             }
         } else if let Some(val) = line.strip_prefix("out_time_us=") {
             if let Ok(us) = val.trim().parse::<f64>() {
-                let proc_secs = (us / 1_000_000.0).max(0.0);
-                let frac = (us / total_us).clamp(0.0, 0.999) as f32;
+                let seg_secs = (us / 1_000_000.0).max(0.0);
+                let proc_secs = offset_secs + seg_secs;
+                let full_dur = if sample_start_secs.is_some() {
+                    30.0
+                } else {
+                    movie.duration_secs.max(1.0)
+                };
+                let frac = (proc_secs / full_dur).clamp(0.0, 0.999) as f32;
                 let elapsed = start_time.elapsed().as_secs_f64();
-                let eta = if frac > 0.005 {
-                    Some((elapsed / frac as f64) * (1.0 - frac as f64))
+                let seg_frac = (seg_secs / target_duration).clamp(0.0, 0.999);
+                let eta = if seg_frac > 0.005 {
+                    Some((elapsed / seg_frac) * (1.0 - seg_frac))
                 } else {
                     None
                 };
@@ -751,7 +860,9 @@ pub fn run_export<F>(
     opts: &ConvertOptions,
     gpu_caps: &GpuCapabilities,
     sample_start_secs: Option<f64>,
+    resume_from_secs: Option<f64>,
     cancel_flag: Arc<AtomicBool>,
+    save_stop_flag: Arc<AtomicBool>,
     active_ffmpeg_pid: Arc<AtomicU32>,
     mut on_progress: F,
 ) -> Result<(), String>
@@ -759,7 +870,8 @@ where
     F: FnMut(ProgressUpdate),
 {
     set_prevent_sleep(true);
-    let safe_sub = prepare_safe_subtitle_file(ffmpeg_path, &movie.path, opts, sample_start_secs);
+    let sub_offset = sample_start_secs.or(resume_from_secs);
+    let safe_sub = prepare_safe_subtitle_file(ffmpeg_path, &movie.path, opts, sub_offset);
 
     let primary_encoder = if gpu_caps.has_nvenc {
         "h264_nvenc"
@@ -779,12 +891,18 @@ where
         safe_sub.as_deref(),
         primary_encoder,
         sample_start_secs,
+        resume_from_secs,
         cancel_flag.clone(),
+        save_stop_flag.clone(),
         active_ffmpeg_pid.clone(),
         &mut on_progress,
     );
 
-    if res.is_err() && primary_encoder != "libx264" && !cancel_flag.load(Ordering::Relaxed) {
+    if res.is_err()
+        && primary_encoder != "libx264"
+        && !cancel_flag.load(Ordering::Relaxed)
+        && !save_stop_flag.load(Ordering::Relaxed)
+    {
         on_progress(ProgressUpdate {
             progress: 0.0,
             processed_secs: 0.0,
@@ -803,7 +921,9 @@ where
             safe_sub.as_deref(),
             "libx264",
             sample_start_secs,
+            resume_from_secs,
             cancel_flag,
+            save_stop_flag,
             active_ffmpeg_pid,
             &mut on_progress,
         );

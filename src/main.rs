@@ -5,12 +5,14 @@ mod preview;
 mod updater;
 
 use ffmpeg::{
-    are_corners_clipped, available_disk_bytes, detect_gpu_encoders, estimate_output_bytes,
-    find_binary, find_vlc, format_duration, format_size, prepare_safe_subtitle_file, probe_movie,
-    run_export, safe_lens_scale_for_movie, ConvertOptions, GpuCapabilities, MovieInfo,
+    are_corners_clipped, available_disk_bytes, concat_segments, detect_gpu_encoders,
+    estimate_output_bytes, find_binary, find_vlc, format_duration, format_size,
+    notify_completion, prepare_safe_subtitle_file, probe_movie, run_export,
+    safe_lens_scale_for_movie, suspend_or_resume_pid, ConvertOptions, GpuCapabilities, MovieInfo,
 };
 use preview::{extract_preview_frame, stream_preview_audio, stream_preview_frames};
-use slint::{ComponentHandle, Timer, TimerMode};
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +20,59 @@ use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 slint::include_modules!();
+
+#[derive(Clone, Serialize, Deserialize)]
+struct QueueJob {
+    movie: MovieInfo,
+    output_path: PathBuf,
+    opts: ConvertOptions,
+    status: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ExportCheckpoint {
+    jobs: Vec<QueueJob>,
+    current_idx: usize,
+    parts: Vec<PathBuf>,
+    processed_secs: f64,
+}
+
+fn checkpoint_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("JioDiveSBSStudio").join("checkpoint.json")
+}
+
+fn save_checkpoint(cp: &ExportCheckpoint) {
+    let path = checkpoint_path();
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    if let Ok(json) = serde_json::to_string(cp) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn load_checkpoint() -> Option<ExportCheckpoint> {
+    let data = std::fs::read_to_string(checkpoint_path()).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+fn clear_checkpoint() {
+    let _ = std::fs::remove_file(checkpoint_path());
+}
+
+fn sync_queue_ui(ui: &AppWindow, queue: &[QueueJob]) {
+    let rows: Vec<QueueRow> = queue
+        .iter()
+        .map(|q| QueueRow {
+            title: q.movie.filename.clone().into(),
+            summary: format!("{}%", q.opts.screen_scale.round()).into(),
+            status: q.status.clone().into(),
+        })
+        .collect();
+    ui.set_queue_count(rows.len() as i32);
+    ui.set_queue_items(ModelRc::new(VecModel::from(rows)));
+}
 
 struct AppState {
     ffmpeg_path: Option<PathBuf>,
@@ -28,12 +83,16 @@ struct AppState {
     custom_output_dir: Option<PathBuf>,
     external_sub_path: Option<PathBuf>,
     audio_track_idx: usize,
+    queue: Vec<QueueJob>,
     cancel_flag: Arc<AtomicBool>,
+    save_stop_flag: Arc<AtomicBool>,
+    is_export_paused: bool,
     play_stop_flag: Arc<AtomicBool>,
     preview_gen: Arc<AtomicU64>,
     active_ffmpeg_pid: Arc<AtomicU32>,
     pending_update_url: Option<String>,
     pending_update_size: u64,
+    saved_checkpoint: Option<ExportCheckpoint>,
 }
 
 fn read_options(ui: &AppWindow, state: &AppState) -> ConvertOptions {
@@ -119,76 +178,81 @@ fn trigger_preview(ui_weak: slint::Weak<AppWindow>, state: Arc<Mutex<AppState>>,
     });
 }
 
-fn start_export(
+fn run_jobs_thread(
     ui_weak: slint::Weak<AppWindow>,
     state: Arc<Mutex<AppState>>,
+    ffmpeg_path: PathBuf,
+    gpu_caps: GpuCapabilities,
+    mut jobs: Vec<QueueJob>,
+    start_idx: usize,
+    mut existing_parts: Vec<PathBuf>,
+    resume_secs: Option<f64>,
     sample_start_secs: Option<f64>,
+    cancel_flag: Arc<AtomicBool>,
+    save_stop_flag: Arc<AtomicBool>,
+    active_ffmpeg_pid: Arc<AtomicU32>,
 ) {
-    let Some(ui) = ui_weak.upgrade() else { return };
-    let (ffmpeg_path, gpu_caps, movie, output_path, cancel_flag, active_ffmpeg_pid, opts) = {
-        let mut st = state.lock().unwrap();
-        stop_playback(&ui, &st);
-        let Some(ffmpeg) = st.ffmpeg_path.clone() else { return };
-        let Some(movie) = st.movie.clone() else { return };
-        let out = default_output_path(&movie, st.custom_output_dir.as_ref(), sample_start_secs.is_some());
-        st.output_path = Some(out.clone());
-        st.cancel_flag.store(false, Ordering::SeqCst);
-        (
-            ffmpeg,
-            st.gpu_caps.clone(),
-            movie,
-            out,
-            st.cancel_flag.clone(),
-            st.active_ffmpeg_pid.clone(),
-            read_options(&ui, &st),
-        )
-    };
+    let is_test = sample_start_secs.is_some();
+    let total_jobs = jobs.len();
+    let mut final_output: Option<PathBuf> = None;
 
-    // Disk space safety check before starting full-movie export
-    if sample_start_secs.is_none() {
-        let est_needed = estimate_output_bytes(movie.duration_secs, movie.size_bytes) + 200 * 1024 * 1024;
-        if let Some(free_bytes) = available_disk_bytes(&output_path) {
-            if free_bytes < est_needed {
-                ui.set_convert_status_str(
-                    format!(
-                        "Low disk space: {} free (need ~{})",
-                        format_size(free_bytes),
-                        format_size(est_needed)
-                    )
-                    .into(),
-                );
-                return;
-            }
+    for idx in start_idx..total_jobs {
+        if cancel_flag.load(Ordering::Relaxed) || save_stop_flag.load(Ordering::Relaxed) {
+            break;
         }
-    }
+        let job = jobs[idx].clone();
+        let source_bytes = job.movie.size_bytes;
+        let total_dur = job.movie.duration_secs;
+        let part_idx = existing_parts.len();
+        let part_path = if is_test {
+            job.output_path.clone()
+        } else {
+            let stem = job
+                .output_path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "out".to_string());
+            job.output_path
+                .with_file_name(format!("{stem}_part_{part_idx}.mkv"))
+        };
 
-    ui.set_is_converting(true);
-    ui.set_convert_finished(false);
-    ui.set_convert_progress(0.0);
-    ui.set_convert_percent_str("0.0%".into());
-    ui.set_convert_status_str(if sample_start_secs.is_some() {
-        "Exporting 30s test clip...".into()
-    } else {
-        "Starting full-movie export...".into()
-    });
+        if !is_test {
+            existing_parts.push(part_path.clone());
+        }
 
-    let source_bytes = movie.size_bytes;
-    let total_dur = movie.duration_secs;
-    let output_path_done = output_path.clone();
-    let ui_weak_thread = ui.as_weak();
-    std::thread::spawn(move || {
-        let ui_prog = ui_weak_thread.clone();
-        let result = run_export(
+        let offset_for_job = if idx == start_idx { resume_secs } else { None };
+        let mut last_cp_save = Instant::now();
+        let cp_jobs = jobs.clone();
+        let cp_parts = existing_parts.clone();
+        let ui_prog = ui_weak.clone();
+
+        let res = run_export(
             &ffmpeg_path,
-            &movie,
-            &output_path,
-            &opts,
+            &job.movie,
+            &part_path,
+            &job.opts,
             &gpu_caps,
             sample_start_secs,
-            cancel_flag,
-            active_ffmpeg_pid,
+            offset_for_job,
+            cancel_flag.clone(),
+            save_stop_flag.clone(),
+            active_ffmpeg_pid.clone(),
             move |upd| {
+                if !is_test && last_cp_save.elapsed().as_secs() >= 5 {
+                    last_cp_save = Instant::now();
+                    save_checkpoint(&ExportCheckpoint {
+                        jobs: cp_jobs.clone(),
+                        current_idx: idx,
+                        parts: cp_parts.clone(),
+                        processed_secs: upd.processed_secs,
+                    });
+                }
                 let ui_inner = ui_prog.clone();
+                let prefix = if total_jobs > 1 {
+                    format!("[{}/{}] ", idx + 1, total_jobs)
+                } else {
+                    String::new()
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_inner.upgrade() {
                         ui.set_convert_progress(upd.progress);
@@ -225,39 +289,181 @@ fn start_export(
                             )
                             .into(),
                         );
-                        ui.set_convert_status_str(upd.status.into());
+                        ui.set_convert_status_str(format!("{prefix}{}", upd.status).into());
                     }
                 });
             },
         );
 
-        let final_bytes = std::fs::metadata(&output_path_done).map(|m| m.len()).unwrap_or(0);
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui_weak_thread.upgrade() {
-                ui.set_is_converting(false);
-                match result {
-                    Ok(()) => {
-                        ui.set_convert_progress(1.0);
-                        ui.set_convert_percent_str("100.0%".into());
-                        ui.set_convert_finished(true);
-                        ui.set_size_comparison_str(
-                            format!(
-                                "Input: {}  →  Exported: {}",
-                                format_size(source_bytes),
-                                format_size(final_bytes)
-                            )
-                            .into(),
-                        );
-                        ui.set_convert_status_str("Done — Ready for Pixel 9a & VLC".into());
+        match res {
+            Ok(()) => {
+                if !is_test {
+                    let _ = slint::invoke_from_event_loop({
+                        let ui_m = ui_weak.clone();
+                        move || {
+                            if let Some(ui) = ui_m.upgrade() {
+                                ui.set_convert_status_str("Finalizing MP4 (faststart)...".into());
+                            }
+                        }
+                    });
+                    if let Err(e) = concat_segments(&ffmpeg_path, &existing_parts, &job.output_path) {
+                        let _ = slint::invoke_from_event_loop({
+                            let ui_e = ui_weak.clone();
+                            move || {
+                                if let Some(ui) = ui_e.upgrade() {
+                                    ui.set_is_converting(false);
+                                    ui.set_convert_status_str(e.into());
+                                }
+                            }
+                        });
+                        return;
                     }
-                    Err(msg) => {
-                        ui.set_convert_progress(0.0);
-                        ui.set_convert_percent_str("0.0%".into());
-                        ui.set_convert_status_str(msg.into());
+                    existing_parts.clear();
+                    jobs[idx].status = "Done".to_string();
+                }
+                final_output = Some(job.output_path.clone());
+                let final_bytes = std::fs::metadata(&job.output_path).map(|m| m.len()).unwrap_or(0);
+                notify_completion(
+                    "JioDive Export Complete",
+                    &format!("{} ({}) is ready for Pixel 9a & VLC!", job.movie.filename, format_size(final_bytes)),
+                );
+            }
+            Err(msg) => {
+                if !save_stop_flag.load(Ordering::Relaxed) {
+                    clear_checkpoint();
+                    for p in &existing_parts {
+                        let _ = std::fs::remove_file(p);
                     }
                 }
+                let _ = slint::invoke_from_event_loop({
+                    let ui_e = ui_weak.clone();
+                    move || {
+                        if let Some(ui) = ui_e.upgrade() {
+                            ui.set_is_converting(false);
+                            ui.set_is_export_paused(false);
+                            ui.set_convert_status_str(msg.into());
+                        }
+                    }
+                });
+                return;
             }
-        });
+        }
+    }
+
+    if !is_test {
+        clear_checkpoint();
+    }
+    let last_out_bytes = final_output
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(st_out) = final_output {
+            state.lock().unwrap().output_path = Some(st_out);
+        }
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_is_converting(false);
+            ui.set_is_export_paused(false);
+            ui.set_convert_progress(1.0);
+            ui.set_convert_percent_str("100.0%".into());
+            ui.set_convert_finished(true);
+            if last_out_bytes > 0 {
+                ui.set_size_comparison_str(
+                    format!("Final Output: {}", format_size(last_out_bytes)).into(),
+                );
+            }
+            ui.set_convert_status_str("Done — Ready for Pixel 9a & VLC".into());
+        }
+    });
+}
+
+fn start_export(
+    ui_weak: slint::Weak<AppWindow>,
+    state: Arc<Mutex<AppState>>,
+    sample_start_secs: Option<f64>,
+) {
+    let Some(ui) = ui_weak.upgrade() else { return };
+    let (ffmpeg_path, gpu_caps, jobs, cancel_flag, save_stop_flag, active_ffmpeg_pid) = {
+        let mut st = state.lock().unwrap();
+        stop_playback(&ui, &st);
+        let Some(ffmpeg) = st.ffmpeg_path.clone() else { return };
+
+        let jobs = if sample_start_secs.is_none() && !st.queue.is_empty() {
+            st.queue.clone()
+        } else {
+            let Some(movie) = st.movie.clone() else { return };
+            let out = default_output_path(&movie, st.custom_output_dir.as_ref(), sample_start_secs.is_some());
+            st.output_path = Some(out.clone());
+            vec![QueueJob {
+                movie,
+                output_path: out,
+                opts: read_options(&ui, &st),
+                status: "Queued".to_string(),
+            }]
+        };
+
+        st.cancel_flag.store(false, Ordering::SeqCst);
+        st.save_stop_flag.store(false, Ordering::SeqCst);
+        st.is_export_paused = false;
+        (
+            ffmpeg,
+            st.gpu_caps.clone(),
+            jobs,
+            st.cancel_flag.clone(),
+            st.save_stop_flag.clone(),
+            st.active_ffmpeg_pid.clone(),
+        )
+    };
+
+    if sample_start_secs.is_none() {
+        if let Some(first) = jobs.first() {
+            let est_needed = estimate_output_bytes(first.movie.duration_secs, first.movie.size_bytes) + 200 * 1024 * 1024;
+            if let Some(free_bytes) = available_disk_bytes(&first.output_path) {
+                if free_bytes < est_needed {
+                    ui.set_convert_status_str(
+                        format!(
+                            "Low disk space: {} free (need ~{})",
+                            format_size(free_bytes),
+                            format_size(est_needed)
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    ui.set_is_converting(true);
+    ui.set_is_export_paused(false);
+    ui.set_convert_finished(false);
+    ui.set_convert_progress(0.0);
+    ui.set_convert_percent_str("0.0%".into());
+    ui.set_convert_status_str(if sample_start_secs.is_some() {
+        "Exporting 30s test clip...".into()
+    } else {
+        "Starting export...".into()
+    });
+
+    let ui_thread = ui.as_weak();
+    let state_thread = state.clone();
+    std::thread::spawn(move || {
+        run_jobs_thread(
+            ui_thread,
+            state_thread,
+            ffmpeg_path,
+            gpu_caps,
+            jobs,
+            0,
+            Vec::new(),
+            None,
+            sample_start_secs,
+            cancel_flag,
+            save_stop_flag,
+            active_ffmpeg_pid,
+        );
     });
 }
 
@@ -281,6 +487,23 @@ fn main() -> Result<(), slint::PlatformError> {
         "FFmpeg Missing".into()
     });
 
+    let saved_cp = load_checkpoint();
+    if let Some(cp) = &saved_cp {
+        if let Some(job) = cp.jobs.get(cp.current_idx) {
+            ui.set_has_resume_checkpoint(true);
+            ui.set_resume_info_text(
+                format!(
+                    "Movie: {}\nSaved at: {} / {}  ({} job(s) in queue)",
+                    job.movie.filename,
+                    format_duration(cp.processed_secs),
+                    format_duration(job.movie.duration_secs),
+                    cp.jobs.len().saturating_sub(cp.current_idx)
+                )
+                .into(),
+            );
+        }
+    }
+
     let state = Arc::new(Mutex::new(AppState {
         ffmpeg_path,
         ffprobe_path,
@@ -290,12 +513,16 @@ fn main() -> Result<(), slint::PlatformError> {
         custom_output_dir: None,
         external_sub_path: None,
         audio_track_idx: 0,
+        queue: Vec::new(),
         cancel_flag: Arc::new(AtomicBool::new(false)),
+        save_stop_flag: Arc::new(AtomicBool::new(false)),
+        is_export_paused: false,
         play_stop_flag: Arc::new(AtomicBool::new(true)),
         preview_gen: Arc::new(AtomicU64::new(0)),
         active_ffmpeg_pid: Arc::new(AtomicU32::new(0)),
         pending_update_url: None,
         pending_update_size: 0,
+        saved_checkpoint: saved_cp,
     }));
 
     // Real OS RAM & CPU telemetry (App + active FFmpeg child process)
@@ -743,11 +970,168 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Batch Queue handlers (Add, Move Up/Down, Remove, Clear)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_add_to_queue_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            if let Some(movie) = st.movie.clone() {
+                let out = default_output_path(&movie, st.custom_output_dir.as_ref(), false);
+                let opts = read_options(&ui, &st);
+                st.queue.push(QueueJob {
+                    movie,
+                    output_path: out,
+                    opts,
+                    status: "Queued".to_string(),
+                });
+                sync_queue_ui(&ui, &st.queue);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_move_queue_up(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let i = idx as usize;
+            let mut st = state.lock().unwrap();
+            if i > 0 && i < st.queue.len() {
+                st.queue.swap(i, i - 1);
+                sync_queue_ui(&ui, &st.queue);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_move_queue_down(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let i = idx as usize;
+            let mut st = state.lock().unwrap();
+            if i + 1 < st.queue.len() {
+                st.queue.swap(i, i + 1);
+                sync_queue_ui(&ui, &st.queue);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_remove_queue_item(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let i = idx as usize;
+            let mut st = state.lock().unwrap();
+            if i < st.queue.len() {
+                st.queue.remove(i);
+                sync_queue_ui(&ui, &st.queue);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_clear_queue_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            st.queue.clear();
+            sync_queue_ui(&ui, &st.queue);
+        });
+    }
+
+    // True Pause / Resume Export (NtSuspendProcess / NtResumeProcess)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_pause_export_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            let pid = st.active_ffmpeg_pid.load(Ordering::SeqCst);
+            if pid > 0 {
+                st.is_export_paused = !st.is_export_paused;
+                suspend_or_resume_pid(pid, st.is_export_paused);
+                ui.set_is_export_paused(st.is_export_paused);
+                ui.set_convert_status_str(
+                    if st.is_export_paused {
+                        "Export Paused (RAM frozen safely)".into()
+                    } else {
+                        "Resuming export...".into()
+                    },
+                );
+            }
+        });
+    }
+
+    // Resume / Discard Interrupted Export Checkpoint
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_resume_checkpoint_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let (cp, ffmpeg_path, gpu_caps, cancel_flag, save_stop_flag, active_ffmpeg_pid) = {
+                let mut st = state.lock().unwrap();
+                let Some(cp) = st.saved_checkpoint.take() else { return };
+                let Some(ffmpeg) = st.ffmpeg_path.clone() else { return };
+                st.cancel_flag.store(false, Ordering::SeqCst);
+                st.save_stop_flag.store(false, Ordering::SeqCst);
+                (
+                    cp,
+                    ffmpeg,
+                    st.gpu_caps.clone(),
+                    st.cancel_flag.clone(),
+                    st.save_stop_flag.clone(),
+                    st.active_ffmpeg_pid.clone(),
+                )
+            };
+            ui.set_has_resume_checkpoint(false);
+            ui.set_is_converting(true);
+            ui.set_convert_status_str("Resuming from checkpoint...".into());
+            let ui_t = ui.as_weak();
+            let state_t = state.clone();
+            std::thread::spawn(move || {
+                run_jobs_thread(
+                    ui_t,
+                    state_t,
+                    ffmpeg_path,
+                    gpu_caps,
+                    cp.jobs,
+                    cp.current_idx,
+                    cp.parts,
+                    Some(cp.processed_secs),
+                    None,
+                    cancel_flag,
+                    save_stop_flag,
+                    active_ffmpeg_pid,
+                );
+            });
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_discard_checkpoint_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(cp) = state.lock().unwrap().saved_checkpoint.take() {
+                for p in cp.parts {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            clear_checkpoint();
+            ui.set_has_resume_checkpoint(false);
+        });
+    }
+
     // Cancel
     {
         let state = state.clone();
         ui.on_cancel_clicked(move || {
-            state.lock().unwrap().cancel_flag.store(true, Ordering::SeqCst);
+            let st = state.lock().unwrap();
+            let pid = st.active_ffmpeg_pid.load(Ordering::SeqCst);
+            if st.is_export_paused && pid > 0 {
+                suspend_or_resume_pid(pid, false);
+            }
+            st.cancel_flag.store(true, Ordering::SeqCst);
         });
     }
 

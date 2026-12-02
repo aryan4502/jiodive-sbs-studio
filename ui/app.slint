@@ -1,3 +1,9 @@
+export struct QueueRow {
+    title: string,
+    summary: string,
+    status: string,
+}
+
 component GlassCard inherits Rectangle {
     background: @linear-gradient(160deg, #161C29D9 0%, #0F141ECC 100%);
     border-color: #FFFFFF22;
@@ -237,6 +243,16 @@ export component AppWindow inherits Window {
     in-out property <float> current-time-secs: 0.0;
     in property <string> current-time-str: "00:00:00";
 
+    // Batch Queue & Export Pause/Resume
+    in property <[QueueRow]> queue-items: [];
+    in property <int> queue-count: 0;
+    in-out property <bool> show-queue: false;
+    in property <bool> is-export-paused: false;
+
+    // Interrupted Export Checkpoint Resume
+    in property <bool> has-resume-checkpoint: false;
+    in property <string> resume-info-text: "";
+
     // Settings & OTA Updates (repo hidden internally)
     in-out property <bool> show-settings: false;
     in property <string> app-version: "v1.0.2";
@@ -251,6 +267,14 @@ export component AppWindow inherits Window {
 
     // Callbacks
     callback select-movie-clicked();
+    callback add-to-queue-clicked();
+    callback move-queue-up(int);
+    callback move-queue-down(int);
+    callback remove-queue-item(int);
+    callback clear-queue-clicked();
+    callback pause-export-clicked();
+    callback resume-checkpoint-clicked();
+    callback discard-checkpoint-clicked();
     callback check-update-clicked();
     callback install-update-clicked();
     callback change-output-folder-clicked();
@@ -411,15 +435,103 @@ export component AppWindow inherits Window {
                     padding: 14px;
                     spacing: 10px;
 
-                    // 1. SELECT MOVIE
+                    // 1. SELECT MOVIE & BATCH QUEUE
                     VerticalLayout {
                         spacing: 6px;
-                        SectionTitle { text: "1. SELECT MOVIE"; }
-                        VisionButton {
-                            label: has-movie ? "Change Movie..." : "Select Movie File...";
-                            primary: !has-movie;
-                            enabled: !is-converting;
-                            clicked => { root.select-movie-clicked(); }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            SectionTitle { text: "1. SELECT MOVIE"; vertical-alignment: center; }
+                            if queue-count > 0 || has-movie: TouchArea {
+                                width: 96px;
+                                height: 16px;
+                                mouse-cursor: pointer;
+                                clicked => { show-queue = !show-queue; }
+                                Text {
+                                    text: show-queue ? "Queue (" + queue-count + ") [-]" : "Queue (" + queue-count + ") [+]";
+                                    color: #38BDF8;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VisionButton {
+                                horizontal-stretch: 1;
+                                label: has-movie ? "Change Movie..." : "Select Movie File...";
+                                primary: !has-movie;
+                                enabled: !is-converting;
+                                clicked => { root.select-movie-clicked(); }
+                            }
+                            if has-movie: VisionButton {
+                                width: 88px;
+                                label: "+ Queue";
+                                active: true;
+                                enabled: !is-converting;
+                                clicked => {
+                                    root.add-to-queue-clicked();
+                                    show-queue = true;
+                                }
+                            }
+                        }
+
+                        if show-queue: InnerGlass {
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 5px;
+                                if queue-count == 0: Text {
+                                    text: "Queue empty. Configure a movie and click '+ Queue'.";
+                                    color: #64748B;
+                                    font-size: 10px;
+                                }
+                                for item[idx] in queue-items: Rectangle {
+                                    height: 30px;
+                                    border-radius: 6px;
+                                    background: #141A26CC;
+                                    border-width: 1px;
+                                    border-color: #FFFFFF12;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        spacing: 4px;
+                                        Text {
+                                            text: (idx + 1) + ". " + item.title;
+                                            color: #E2E8F0;
+                                            font-size: 10px;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: item.status;
+                                            color: #38BDF8;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        if !is-converting: TouchArea {
+                                            width: 18px;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.move-queue-up(idx); }
+                                            Text { text: "^"; color: #94A3B8; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                        if !is-converting: TouchArea {
+                                            width: 18px;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.move-queue-down(idx); }
+                                            Text { text: "v"; color: #94A3B8; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                        if !is-converting: TouchArea {
+                                            width: 18px;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.remove-queue-item(idx); }
+                                            Text { text: "x"; color: #F87171; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         Rectangle {
@@ -644,18 +756,26 @@ export component AppWindow inherits Window {
                                 VisionButton {
                                     horizontal-stretch: 1;
                                     height: 36px;
-                                    label: is-converting ? "Exporting..." : "Export Full Movie";
+                                    label: is-converting ? (is-export-paused ? "Paused" : "Exporting...") :
+                                           (queue-count > 0 ? "Export Queue (" + queue-count + ")" : "Export Full Movie");
                                     primary: true;
-                                    enabled: has-movie && ffmpeg-available && !is-converting;
+                                    enabled: (has-movie || queue-count > 0) && ffmpeg-available && !is-converting;
                                     clicked => { root.convert-clicked(); }
                                 }
-                                VisionButton {
+                                if !is-converting: VisionButton {
                                     width: 78px;
                                     height: 36px;
                                     label: "Test 30s";
                                     active: true;
-                                    enabled: has-movie && ffmpeg-available && !is-converting;
+                                    enabled: has-movie && ffmpeg-available;
                                     clicked => { root.test-clip-clicked(); }
+                                }
+                                if is-converting: VisionButton {
+                                    width: 78px;
+                                    height: 36px;
+                                    label: is-export-paused ? "Resume" : "Pause";
+                                    active: true;
+                                    clicked => { root.pause-export-clicked(); }
                                 }
                                 VisionButton {
                                     width: 64px;
@@ -1236,6 +1356,66 @@ export component AppWindow inherits Window {
                     primary: true;
                     enabled: !update-downloading;
                     clicked => { root.install-update-clicked(); }
+                }
+            }
+        }
+    }
+
+    // INTERRUPTED EXPORT CHECKPOINT RESUME OVERLAY
+    if has-resume-checkpoint && !update-available: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #05070BD9;
+
+        TouchArea { }
+
+        GlassCard {
+            width: 480px;
+            height: 240px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                Text {
+                    text: "RESUME INTERRUPTED EXPORT";
+                    color: #38BDF8;
+                    font-size: 13px;
+                    font-weight: 700;
+                    letter-spacing: 1.2px;
+                }
+
+                InnerGlass {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: resume-info-text;
+                            color: #E2E8F0;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VisionButton {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        label: "Resume From Checkpoint";
+                        primary: true;
+                        clicked => { root.resume-checkpoint-clicked(); }
+                    }
+                    VisionButton {
+                        width: 110px;
+                        height: 36px;
+                        label: "Discard";
+                        danger: true;
+                        clicked => { root.discard-checkpoint-clicked(); }
+                    }
                 }
             }
         }
