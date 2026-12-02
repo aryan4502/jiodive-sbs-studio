@@ -2,6 +2,7 @@
 
 mod ffmpeg;
 mod preview;
+mod updater;
 
 use ffmpeg::{
     are_corners_clipped, available_disk_bytes, detect_gpu_encoders, estimate_output_bytes,
@@ -31,6 +32,7 @@ struct AppState {
     play_stop_flag: Arc<AtomicBool>,
     preview_gen: Arc<AtomicU64>,
     active_ffmpeg_pid: Arc<AtomicU32>,
+    pending_update_url: Option<String>,
 }
 
 fn read_options(ui: &AppWindow, state: &AppState) -> ConvertOptions {
@@ -270,6 +272,7 @@ fn main() -> Result<(), slint::PlatformError> {
         .map(detect_gpu_encoders)
         .unwrap_or_default();
 
+    ui.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     ui.set_ffmpeg_available(tools_ok);
     ui.set_gpu_status_text(if tools_ok {
         gpu_caps.best_label().into()
@@ -290,6 +293,7 @@ fn main() -> Result<(), slint::PlatformError> {
         play_stop_flag: Arc::new(AtomicBool::new(true)),
         preview_gen: Arc::new(AtomicU64::new(0)),
         active_ffmpeg_pid: Arc::new(AtomicU32::new(0)),
+        pending_update_url: None,
     }));
 
     // Real OS RAM & CPU telemetry (App + active FFmpeg child process)
@@ -774,6 +778,67 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+        });
+    }
+
+    // Check & Install OTA Updates from GitHub Releases
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_check_update_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let repo = ui.get_github_repo().to_string();
+            ui.set_update_checking(true);
+            ui.set_update_available(false);
+            ui.set_update_status_text("Checking GitHub Releases...".into());
+
+            let ui_bg = ui.as_weak();
+            let state_bg = state.clone();
+            std::thread::spawn(move || {
+                let res = updater::check_github_update(&repo, env!("CARGO_PKG_VERSION"));
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = ui_bg.upgrade() else { return };
+                    ui.set_update_checking(false);
+                    match res {
+                        Ok(info) => {
+                            if info.has_update {
+                                state_bg.lock().unwrap().pending_update_url = Some(info.download_url);
+                                ui.set_update_available(true);
+                                ui.set_update_status_text(
+                                    format!("Update {} available! {}", info.latest_version, info.notes).into(),
+                                );
+                            } else {
+                                ui.set_update_status_text(
+                                    format!("You are on the latest version ({}).", info.latest_version).into(),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            ui.set_update_status_text(e.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_install_update_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let url = state.lock().unwrap().pending_update_url.clone();
+            let Some(url) = url else { return };
+            ui.set_update_status_text("Downloading update & restarting...".into());
+            let ui_bg = ui.as_weak();
+            std::thread::spawn(move || {
+                if let Err(e) = updater::download_and_apply_update(&url) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_bg.upgrade() {
+                            ui.set_update_status_text(e.into());
+                        }
+                    });
+                }
+            });
         });
     }
 
