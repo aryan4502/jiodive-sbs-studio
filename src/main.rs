@@ -348,7 +348,8 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_select_movie_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let file = rfd::FileDialog::new()
-                .add_filter("Video Files", &["mp4", "mkv", "avi", "mov", "webm", "m4v"])
+                .add_filter("All Files (Videos & No Extension)", &["*"])
+                .add_filter("Video Files", &["mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "m2ts", "flv", "wmv"])
                 .pick_file();
 
             let Some(path) = file else { return };

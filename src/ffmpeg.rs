@@ -143,6 +143,7 @@ struct FfprobeStream {
     height: Option<u32>,
     channels: Option<u32>,
     avg_frame_rate: Option<String>,
+    duration: Option<String>,
     tags: Option<FfprobeTags>,
 }
 
@@ -342,6 +343,12 @@ pub fn probe_movie(ffprobe_path: &Path, movie_path: &Path) -> Result<MovieInfo, 
         .as_ref()
         .and_then(|f| f.duration.as_deref())
         .and_then(|d| d.parse::<f64>().ok())
+        .or_else(|| {
+            video_stream
+                .duration
+                .as_deref()
+                .and_then(|d| d.parse::<f64>().ok())
+        })
         .unwrap_or(0.0);
 
     let size_bytes = parsed
