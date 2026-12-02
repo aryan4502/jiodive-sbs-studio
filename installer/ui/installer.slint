@@ -1,0 +1,208 @@
+export component InstallerWindow inherits Window {
+    title: "JioDive SBS Studio — Setup";
+    width: 520px;
+    height: 360px;
+    background: @linear-gradient(135deg, #06080E 0%, #0B111E 50%, #070A12 100%);
+
+    in property <string> install-path: "";
+    in property <float> progress: 0.0;
+    in property <string> status-text: "Ready to install JioDive SBS Studio (Pixel 9a + JioDive VR)";
+    in property <bool> installing: false;
+    in property <bool> finished: false;
+    in-out property <bool> create-desktop-shortcut: true;
+    in-out property <bool> create-start-shortcut: true;
+
+    callback install-clicked();
+    callback launch-clicked();
+    callback close-clicked();
+
+    Rectangle {
+        x: 16px;
+        y: 16px;
+        width: parent.width - 32px;
+        height: parent.height - 32px;
+        border-radius: 16px;
+        background: @linear-gradient(160deg, #161C29D9 0%, #0F141ECC 100%);
+        border-width: 1px;
+        border-color: #FFFFFF22;
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 10px;
+                    background: #0F172A;
+                    border-width: 1.5px;
+                    border-color: #38BDF8;
+                    Text {
+                        text: "VR";
+                        color: #38BDF8;
+                        font-size: 14px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "JIODIVE SBS STUDIO";
+                        color: #F8FAFC;
+                        font-size: 16px;
+                        font-weight: 700;
+                        letter-spacing: 1.2px;
+                    }
+                    Text {
+                        text: "Native Rust + Slint VR Movie Studio for Pixel 9a & JioDive";
+                        color: #94A3B8;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 52px;
+                border-radius: 10px;
+                background: #0A0D14B3;
+                border-width: 1px;
+                border-color: #FFFFFF14;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: "INSTALL LOCATION"; color: #64748B; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
+                    Text { text: install-path; color: #E2E8F0; font-size: 11px; overflow: elide; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 16px;
+                TouchArea {
+                    enabled: !installing && !finished;
+                    mouse-cursor: pointer;
+                    clicked => { create-desktop-shortcut = !create-desktop-shortcut; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: create-desktop-shortcut ? #38BDF8 : #0A0D14;
+                            border-width: 1px;
+                            border-color: #38BDF888;
+                        }
+                        Text { text: "Desktop Shortcut"; color: #CBD5E1; font-size: 11px; vertical-alignment: center; }
+                    }
+                }
+                TouchArea {
+                    enabled: !installing && !finished;
+                    mouse-cursor: pointer;
+                    clicked => { create-start-shortcut = !create-start-shortcut; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: create-start-shortcut ? #38BDF8 : #0A0D14;
+                            border-width: 1px;
+                            border-color: #38BDF888;
+                        }
+                        Text { text: "Start Menu Shortcut"; color: #CBD5E1; font-size: 11px; vertical-alignment: center; }
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            Rectangle {
+                height: 6px;
+                background: #07090F;
+                border-radius: 3px;
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: parent.height;
+                    width: parent.width * Math.clamp(progress, 0.0, 1.0);
+                    background: @linear-gradient(90deg, #38BDF8 0%, #F59E0B 100%);
+                    border-radius: 3px;
+                }
+            }
+
+            Text {
+                text: status-text;
+                color: finished ? #34D399 : #94A3B8;
+                font-size: 11px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                if !finished: Rectangle {
+                    width: 140px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: installing ? #1E293B : (ita.pressed ? #0284C7 : ita.has-hover ? #38BDF8 : #0EA5E9);
+                    ita := TouchArea {
+                        enabled: !installing;
+                        mouse-cursor: pointer;
+                        clicked => { root.install-clicked(); }
+                    }
+                    Text {
+                        text: installing ? "Installing..." : "Install Now";
+                        color: installing ? #64748B : #05080F;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if finished: Rectangle {
+                    width: 160px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: lta.pressed ? #059669 : lta.has-hover ? #34D399 : #10B981;
+                    lta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.launch-clicked(); }
+                    }
+                    Text {
+                        text: "Launch App";
+                        color: #05080F;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    width: 84px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: #191F2B;
+                    border-width: 1px;
+                    border-color: #FFFFFF22;
+                    cta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-clicked(); }
+                    }
+                    Text {
+                        text: finished ? "Finish" : "Cancel";
+                        color: #E2E8F0;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

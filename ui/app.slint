@@ -1,0 +1,1035 @@
+component GlassCard inherits Rectangle {
+    background: @linear-gradient(160deg, #161C29D9 0%, #0F141ECC 100%);
+    border-color: #FFFFFF22;
+    border-width: 1px;
+    border-radius: 16px;
+}
+
+component InnerGlass inherits Rectangle {
+    background: #0A0D14B3;
+    border-color: #FFFFFF14;
+    border-width: 1px;
+    border-radius: 11px;
+}
+
+component SectionTitle inherits Text {
+    color: #8E9BAE;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}
+
+component VisionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: !enabled ? #FFFFFF0A :
+                  danger ? #EF4444AA :
+                  primary ? #38BDF8CC :
+                  active ? #38BDF8AA : #FFFFFF24;
+    background: !enabled ? #14192366 :
+                danger ? (ta.pressed ? #7F1D1D : ta.has-hover ? #991B1B : #7F1D1DCC) :
+                primary ? (ta.pressed ? #0284C7 : ta.has-hover ? #38BDF8 : @linear-gradient(135deg, #38BDF8E6 0%, #0EA5E9E6 100%)) :
+                active ? #0E3A54CC :
+                (ta.pressed ? #283142CC : ta.has-hover ? #202736CC : #191F2BB8);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: !enabled ? #4B5563 :
+               primary ? #05080F :
+               active ? #7DD3FC :
+               danger ? #FCA5A5 : #F1F5F9;
+        font-size: 11px;
+        font-weight: primary ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component VisionPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 27px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: selected ? #38BDF899 : #FFFFFF14;
+    background: selected ? @linear-gradient(135deg, #0E3B59D9 0%, #0A2538D9 100%) :
+                (ta.has-hover && enabled ? #1E2534CC : #10151FB3);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: !enabled ? #4B5563 : selected ? #7DD3FC : #94A3B8;
+        font-size: 11px;
+        font-weight: selected ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component VisionSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 100.0;
+    in-out property <float> value: 50.0;
+    in property <bool> enabled: true;
+    in property <color> accent: #38BDF8;
+    callback changed(float);
+
+    spacing: 3px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        Text {
+            text: root.label;
+            color: root.enabled ? #CBD5E1 : #475569;
+            font-size: 11px;
+            font-weight: 500;
+        }
+        Text {
+            text: root.value-text;
+            color: root.enabled ? root.accent : #475569;
+            font-size: 11px;
+            font-weight: 700;
+        }
+    }
+
+    Rectangle {
+        height: 18px;
+        background: transparent;
+
+        Rectangle {
+            y: 6px;
+            height: 6px;
+            width: parent.width;
+            border-radius: 3px;
+            background: #080B10;
+            border-width: 1px;
+            border-color: #FFFFFF14;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                height: parent.height;
+                width: Math.clamp((root.value - root.minimum) / Math.max(0.0001, root.maximum - root.minimum), 0.0, 1.0) * parent.width;
+                border-radius: 3px;
+                background: root.enabled ? root.accent : #334155;
+            }
+        }
+
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: 2px;
+            x: Math.clamp((root.value - root.minimum) / Math.max(0.0001, root.maximum - root.minimum), 0.0, 1.0) * (parent.width - self.width);
+            border-radius: 7px;
+            background: root.enabled ? #F8FAFC : #475569;
+            border-width: 2px;
+            border-color: root.enabled ? root.accent : #1E293B;
+        }
+
+        ta := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            moved => {
+                if (self.pressed) {
+                    root.value = root.minimum + Math.clamp(self.mouse-x / parent.width, 0.0, 1.0) * (root.maximum - root.minimum);
+                }
+            }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.value = root.minimum + Math.clamp(self.mouse-x / parent.width, 0.0, 1.0) * (root.maximum - root.minimum);
+                } else if (ev.kind == PointerEventKind.up) {
+                    root.changed(root.value);
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "JioDive SBS Studio — Pixel 9a Edition";
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: 1060px;
+    min-height: 680px;
+    background: @linear-gradient(135deg, #06080E 0%, #0B111E 50%, #070A12 100%);
+
+    // Status & Telemetry
+    in property <bool> ffmpeg-available: false;
+    in property <string> gpu-status-text: "Detecting GPU...";
+    in property <string> system-stats-text: "RAM: 0.0 MB  |  CPU: 0.0%";
+
+    // File load progress
+    in property <float> load-progress: 0.0;
+    in property <string> load-status-text: "Select any local movie";
+
+    // Source Movie
+    in property <bool> has-movie: false;
+    in property <string> movie-filename: "No movie selected";
+    in property <string> movie-badge: "—";
+    in property <string> movie-duration-str: "00:00:00";
+    in property <string> movie-resolution-str: "—";
+    in property <string> movie-fps-str: "—";
+    in property <string> movie-size-str: "—";
+    in property <float> movie-duration-secs: 0.0;
+    in property <bool> has-embedded-subs: false;
+    in property <int> audio-track-count: 0;
+    in property <string> audio-track-label: "Default";
+
+    // Pixel 9a + JioDive Calibration
+    in-out property <int> device-preset: 0; // 0=Pixel 9a, 1=1080p Phone, 2=2K QHD+
+    in-out property <bool> show-advanced-optics: false;
+    in-out property <bool> cinema-zoom: false;
+    in-out property <float> screen-scale: 70.0;
+    in-out property <float> eye-inward-px: 90.0;
+    in-out property <float> barrel-strength: 0.14;
+    in-out property <bool> night-mode-audio: false;
+    in-out property <int> subtitle-mode: 0; // 0=Off, 1=Embedded, 2=External .SRT
+    in property <bool> has-external-sub: false;
+    in property <string> external-sub-name: "";
+    in property <string> output-folder-label: "Same folder as movie";
+
+    // Input vs Output Size comparison
+    in property <string> size-comparison-str: "Input: —  →  Output: —";
+
+    // Export
+    in property <bool> is-converting: false;
+    in property <bool> convert-finished: false;
+    in property <float> convert-progress: 0.0;
+    in property <string> convert-percent-str: "0.0%";
+    in property <string> convert-speed-str: "Speed: --  •  00:00:00 / 00:00:00";
+    in property <string> convert-time-str: "Elapsed 00:00:00  |  ETA --:--:--";
+    in property <string> convert-status-str: "Ready";
+
+    // Preview
+    in property <image> preview-image;
+    in property <bool> has-preview: false;
+    in property <bool> corners-clipped: false;
+    in-out property <int> preview-view-mode: 2; // 0=Split SBS, 1=Single Eye, 2=JioDive VR Simulator
+    in-out property <float> sim-ipd-mm: 61.7;  // JioDive Top Wheel: 58.0 .. 70.0 mm
+    in-out property <float> sim-lens-mm: 54.0; // JioDive Side Wheel: 44.0 .. 58.0 mm
+    in-out property <bool> show-lens-guide: true;
+    in-out property <bool> is-playing: false;
+    in-out property <float> current-time-secs: 0.0;
+    in property <string> current-time-str: "00:00:00";
+
+    // Callbacks
+    callback select-movie-clicked();
+    callback change-output-folder-clicked();
+    callback cycle-audio-track();
+    callback select-external-sub-clicked();
+    callback reset-calibration-clicked();
+    callback auto-correct-clicked();
+    callback match-wheels-clicked();
+    callback settings-changed();
+    callback test-clip-clicked();
+    callback convert-clicked();
+    callback cancel-clicked();
+    callback open-output-folder-clicked();
+    callback play-vlc-clicked();
+    callback toggle-play-clicked();
+    callback step-back-clicked();
+    callback step-forward-clicked();
+    callback seek-preview(float);
+    callback seek-commit(float);
+
+    // Subtle spatial ambient glow orbs
+    Rectangle {
+        x: -100px;
+        y: -100px;
+        width: 380px;
+        height: 380px;
+        border-radius: 190px;
+        background: @radial-gradient(circle, #38BDF814 0%, #38BDF800 70%);
+    }
+    Rectangle {
+        x: parent.width - 320px;
+        y: parent.height - 320px;
+        width: 400px;
+        height: 400px;
+        border-radius: 200px;
+        background: @radial-gradient(circle, #F59E0B0E 0%, #F59E0B00 70%);
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+
+        // FLOATING SPATIAL TOP BAR
+        GlassCard {
+            height: 50px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: ffmpeg-available ? #10B981 : #EF4444;
+                }
+
+                Text {
+                    text: "JIODIVE SBS STUDIO";
+                    color: #F8FAFC;
+                    font-size: 13px;
+                    font-weight: 700;
+                    letter-spacing: 1.3px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 7px;
+                    background: #38BDF81F;
+                    border-width: 1px;
+                    border-color: #38BDF855;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: "PIXEL 9a • 1080p FULL SBS";
+                            color: #7DD3FC;
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: movie-filename;
+                    color: has-movie ? #E2E8F0 : #64748B;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    background: #0A0D14B3;
+                    border-width: 1px;
+                    border-color: #FFFFFF18;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: system-stats-text;
+                            color: #CBD5E1;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    background: #0A0D14B3;
+                    border-width: 1px;
+                    border-color: #10B98144;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: gpu-status-text;
+                            color: #34D399;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // MAIN WORKSPACE
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            // LEFT SIMPLE CONTROL PANEL
+            GlassCard {
+                width: 356px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    // 1. SELECT MOVIE
+                    VerticalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "1. SELECT MOVIE"; }
+                        VisionButton {
+                            label: has-movie ? "Change Movie..." : "Select Movie File...";
+                            primary: !has-movie;
+                            enabled: !is-converting;
+                            clicked => { root.select-movie-clicked(); }
+                        }
+
+                        Rectangle {
+                            height: 4px;
+                            background: #080B10;
+                            border-radius: 2px;
+                            Rectangle {
+                                x: 0;
+                                y: 0;
+                                height: parent.height;
+                                width: parent.width * Math.clamp(load-progress, 0.0, 1.0);
+                                background: #10B981;
+                                border-radius: 2px;
+                            }
+                        }
+                        Text {
+                            text: load-status-text;
+                            color: load-progress >= 1.0 ? #34D399 : #94A3B8;
+                            font-size: 10px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+
+                        InnerGlass {
+                            height: 50px;
+                            GridLayout {
+                                padding: 8px;
+                                spacing: 3px;
+                                Row {
+                                    Text { text: "DUR:"; color: #64748B; font-size: 10px; font-weight: 700; }
+                                    Text { text: movie-duration-str; color: #F1F5F9; font-size: 11px; font-weight: 600; }
+                                    Text { text: "RES:"; color: #64748B; font-size: 10px; font-weight: 700; }
+                                    Text { text: movie-resolution-str; color: #F1F5F9; font-size: 11px; font-weight: 600; }
+                                }
+                                Row {
+                                    Text { text: "FPS:"; color: #64748B; font-size: 10px; font-weight: 700; }
+                                    Text { text: movie-fps-str; color: #F1F5F9; font-size: 11px; font-weight: 600; }
+                                    Text { text: "SIZE:"; color: #64748B; font-size: 10px; font-weight: 700; }
+                                    Text { text: movie-size-str; color: #F1F5F9; font-size: 11px; font-weight: 600; }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. PRESETS, AUDIO & SUBTITLES
+                    VerticalLayout {
+                        spacing: 7px;
+                        SectionTitle { text: "2. SAVED PRESET, AUDIO & SUBS"; }
+                        VisionButton {
+                            height: 30px;
+                            label: "Pixel 9a First Preset (70% • +90px • 14%)";
+                            active: device-preset == 0 && !cinema-zoom && Math.round(screen-scale) == 70 && Math.round(eye-inward-px) == 90 && Math.round(barrel-strength * 100) == 14;
+                            enabled: !is-converting;
+                            clicked => { root.reset-calibration-clicked(); }
+                        }
+                        if audio-track-count > 1: VisionButton {
+                            height: 28px;
+                            label: "Audio: " + audio-track-label;
+                            enabled: !is-converting;
+                            clicked => { root.cycle-audio-track(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VisionPill {
+                                label: "Subs: Off";
+                                selected: subtitle-mode == 0;
+                                enabled: !is-converting;
+                                clicked => { subtitle-mode = 0; root.settings-changed(); }
+                            }
+                            VisionPill {
+                                label: "Embedded";
+                                selected: subtitle-mode == 1;
+                                enabled: has-movie && has-embedded-subs && !is-converting;
+                                clicked => { subtitle-mode = 1; root.settings-changed(); }
+                            }
+                            VisionPill {
+                                label: has-external-sub ? "SRT ✓" : ".SRT File";
+                                selected: subtitle-mode == 2;
+                                enabled: !is-converting;
+                                clicked => {
+                                    subtitle-mode = 2;
+                                    root.select-external-sub-clicked();
+                                }
+                            }
+                        }
+
+                        if subtitle-mode == 2 && has-external-sub: Text {
+                            text: "Sub: " + external-sub-name;
+                            color: #7DD3FC;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+
+                        VisionButton {
+                            height: 28px;
+                            label: night-mode-audio ? "VR Dialogue Boost: ON" : "VR Dialogue Boost: OFF";
+                            active: night-mode-audio;
+                            enabled: !is-converting;
+                            clicked => { night-mode-audio = !night-mode-audio; }
+                        }
+
+                        // Collapsible Advanced Optics Drawer (for normal users, auto-calibrated!)
+                        HorizontalLayout {
+                            alignment: space-between;
+                            TouchArea {
+                                horizontal-stretch: 1;
+                                height: 22px;
+                                mouse-cursor: pointer;
+                                clicked => { show-advanced-optics = !show-advanced-optics; }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: show-advanced-optics ? "ADVANCED OPTICS [-]" : "ADVANCED OPTICS (AUTO) [+]";
+                                        color: #38BDF8;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if show-advanced-optics: TouchArea {
+                                width: 42px;
+                                height: 22px;
+                                mouse-cursor: pointer;
+                                clicked => { root.reset-calibration-clicked(); }
+                                Text {
+                                    text: "Reset";
+                                    color: #F59E0B;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if show-advanced-optics: VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                VisionPill {
+                                    label: "Pixel 9a";
+                                    selected: device-preset == 0;
+                                    enabled: !is-converting;
+                                    clicked => { device-preset = 0; root.settings-changed(); }
+                                }
+                                VisionPill {
+                                    label: "1080p Phone";
+                                    selected: device-preset == 1;
+                                    enabled: !is-converting;
+                                    clicked => { device-preset = 1; root.settings-changed(); }
+                                }
+                                VisionPill {
+                                    label: "2K QHD+";
+                                    selected: device-preset == 2;
+                                    enabled: !is-converting;
+                                    clicked => { device-preset = 2; root.settings-changed(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VisionPill {
+                                    label: "Fit Full";
+                                    selected: !cinema-zoom;
+                                    enabled: !is-converting;
+                                    clicked => { cinema-zoom = false; root.settings-changed(); }
+                                }
+                                VisionPill {
+                                    label: "Cinema Zoom (IMAX)";
+                                    selected: cinema-zoom;
+                                    enabled: !is-converting;
+                                    clicked => { cinema-zoom = true; root.settings-changed(); }
+                                }
+                            }
+
+                            VisionSlider {
+                                label: "JioDive Safe Screen Size";
+                                value-text: Math.round(screen-scale) + "%";
+                                minimum: 55.0;
+                                maximum: 94.0;
+                                value <=> screen-scale;
+                                enabled: !is-converting;
+                                accent: #38BDF8;
+                                changed => { root.settings-changed(); }
+                            }
+
+                            VisionSlider {
+                                label: "Eye Inward Shift (63mm IPD)";
+                                value-text: "+" + Math.round(eye-inward-px) + " px";
+                                minimum: 0.0;
+                                maximum: 150.0;
+                                value <=> eye-inward-px;
+                                enabled: !is-converting;
+                                accent: #38BDF8;
+                                changed => { root.settings-changed(); }
+                            }
+
+                            VisionSlider {
+                                label: "YouTube VR Barrel Warp";
+                                value-text: Math.round(barrel-strength * 100) + "%";
+                                minimum: 0.0;
+                                maximum: 0.25;
+                                value <=> barrel-strength;
+                                enabled: !is-converting;
+                                accent: #F59E0B;
+                                changed => { root.settings-changed(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    // 3. EXPORT
+                    InnerGlass {
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 7px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VisionButton {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    label: is-converting ? "Exporting..." : "Export Full Movie";
+                                    primary: true;
+                                    enabled: has-movie && ffmpeg-available && !is-converting;
+                                    clicked => { root.convert-clicked(); }
+                                }
+                                VisionButton {
+                                    width: 78px;
+                                    height: 36px;
+                                    label: "Test 30s";
+                                    active: true;
+                                    enabled: has-movie && ffmpeg-available && !is-converting;
+                                    clicked => { root.test-clip-clicked(); }
+                                }
+                                VisionButton {
+                                    width: 64px;
+                                    height: 36px;
+                                    label: "Cancel";
+                                    danger: true;
+                                    enabled: is-converting;
+                                    clicked => { root.cancel-clicked(); }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 6px;
+                                background: #07090F;
+                                border-radius: 3px;
+                                Rectangle {
+                                    x: 0;
+                                    y: 0;
+                                    height: parent.height;
+                                    width: parent.width * Math.clamp(convert-progress, 0.0, 1.0);
+                                    background: @linear-gradient(90deg, #38BDF8 0%, #F59E0B 100%);
+                                    border-radius: 3px;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: convert-status-str; color: #E2E8F0; font-size: 11px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: convert-percent-str; color: #38BDF8; font-size: 11px; font-weight: 700; }
+                            }
+
+                            Text { text: convert-speed-str; color: #FBBF24; font-size: 10px; font-weight: 600; }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: size-comparison-str; color: #7DD3FC; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                TouchArea {
+                                    width: 78px;
+                                    height: 16px;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.change-output-folder-clicked(); }
+                                    Text {
+                                        text: "Folder...";
+                                        color: #94A3B8;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Text { text: convert-time-str; color: #94A3B8; font-size: 10px; }
+
+                            if convert-finished: HorizontalLayout {
+                                spacing: 6px;
+                                VisionButton {
+                                    horizontal-stretch: 1;
+                                    height: 28px;
+                                    label: "Play in VLC";
+                                    active: true;
+                                    clicked => { root.play-vlc-clicked(); }
+                                }
+                                VisionButton {
+                                    horizontal-stretch: 1;
+                                    height: 28px;
+                                    label: "Open Folder";
+                                    clicked => { root.open-output-folder-clicked(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // RIGHT LIVE PREVIEW STAGE
+            GlassCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SectionTitle {
+                                text: "PIXEL 9a SBS PREVIEW (2424×1080)";
+                                vertical-alignment: center;
+                            }
+                            if has-movie: Text {
+                                text: "• " + movie-badge;
+                                color: #38BDF8;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if has-movie && corners-clipped: VisionButton {
+                                width: 138px;
+                                height: 27px;
+                                label: "Auto-Correct Corners";
+                                primary: true;
+                                enabled: !is-converting;
+                                clicked => { root.auto-correct-clicked(); }
+                            }
+                            if has-movie && !corners-clipped: Rectangle {
+                                height: 27px;
+                                border-radius: 9px;
+                                background: #10B98122;
+                                border-width: 1px;
+                                border-color: #10B98155;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: "All Corners Safe";
+                                        color: #34D399;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            VisionPill {
+                                width: 102px;
+                                label: "JioDive VR";
+                                selected: preview-view-mode == 2;
+                                clicked => {
+                                    preview-view-mode = 2;
+                                    root.settings-changed();
+                                }
+                            }
+                            VisionPill {
+                                width: 86px;
+                                label: "Split SBS";
+                                selected: preview-view-mode == 0;
+                                clicked => {
+                                    preview-view-mode = 0;
+                                    root.settings-changed();
+                                }
+                            }
+                            VisionPill {
+                                width: 88px;
+                                label: "Single Eye";
+                                selected: preview-view-mode == 1;
+                                clicked => {
+                                    preview-view-mode = 1;
+                                    root.settings-changed();
+                                }
+                            }
+                        }
+                    }
+
+                    InnerGlass {
+                        vertical-stretch: 1;
+                        background: #05070B;
+
+                        // STANDARD SPLIT / SINGLE EYE VIEW
+                        if has-preview && preview-view-mode != 2: Image {
+                            width: parent.width - 10px;
+                            height: parent.height - 10px;
+                            x: 5px;
+                            y: 5px;
+                            source: preview-image;
+                            image-fit: contain;
+                        }
+
+                        if has-preview && preview-view-mode == 0: Rectangle {
+                            width: 1px;
+                            height: parent.height - 24px;
+                            x: (parent.width - 1px) / 2;
+                            y: 12px;
+                            background: #38BDF84D;
+                        }
+
+                        // EXACT PIXEL 9a (154.7x73.3mm, 145x64.6mm OLED) + JIODIVE VR SIMULATOR
+                        if has-preview && preview-view-mode == 2: Rectangle {
+                            property <length> screen-w: Math.min(parent.width - 64px, (parent.height - 88px) * 2.08);
+                            property <length> screen-h: screen-w / 2.244;
+                            property <length> mm: screen-w / 145.0;
+
+                            width: parent.width;
+                            height: parent.height;
+
+                            // Top physical dimension readout (clear above phone bezel)
+                            Text {
+                                y: 8px;
+                                width: parent.width;
+                                text: "PIXEL 9a (154.7×73.3 mm | 2424×1080)  •  JIODIVE IPD: " + Math.round(sim-ipd-mm * 10) / 10 + " mm  •  LENS VIEW: " + Math.round(sim-lens-mm) + " mm";
+                                color: #7DD3FC;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            // Pixel 9a Physical Body (154.7 x 73.3 mm)
+                            Rectangle {
+                                width: 154.7 * mm;
+                                height: 73.3 * mm;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2 + 12px;
+                                border-radius: 7.0 * mm;
+                                background: #141820;
+                                border-width: 1.5px;
+                                border-color: #FFFFFF30;
+
+                                // Pixel 9a Active OLED Screen (145.0 x 64.6 mm = 2424x1080)
+                                Rectangle {
+                                    width: screen-w;
+                                    height: screen-h;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4.0 * mm;
+                                    background: #000000;
+                                    clip: true;
+
+                                    Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: preview-image;
+                                        image-fit: fill;
+                                    }
+
+                                    // YouTube VR style thin bottom-center alignment tick (no thick blocking wall!)
+                                    Rectangle {
+                                        width: 2px;
+                                        height: 22.0 * mm;
+                                        x: (parent.width - self.width) / 2;
+                                        y: parent.height - self.height - 2.0 * mm;
+                                        background: #FFFFFF88;
+                                    }
+                                }
+
+                                // Left JioDive Circular Lens Viewport
+                                Rectangle {
+                                    width: sim-lens-mm * mm;
+                                    height: self.width;
+                                    x: parent.width / 2 - (sim-ipd-mm / 2.0) * mm - self.width / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: self.width / 2;
+                                    border-width: 2px;
+                                    border-color: #F59E0BCC;
+                                    background: #F59E0B06;
+                                }
+
+                                // Right JioDive Circular Lens Viewport
+                                Rectangle {
+                                    width: sim-lens-mm * mm;
+                                    height: self.width;
+                                    x: parent.width / 2 + (sim-ipd-mm / 2.0) * mm - self.width / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: self.width / 2;
+                                    border-width: 2px;
+                                    border-color: #F59E0BCC;
+                                    background: #F59E0B06;
+                                }
+                            }
+                        }
+
+                        if !has-preview: Text {
+                            text: has-movie ? "Rendering Pixel 9a SBS preview..." : "Select a movie to inspect live Pixel 9a + JioDive VR view";
+                            color: #64748B;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // JioDive Physical Scroll Wheels Simulator Bar (visible in JioDive VR mode)
+                    if preview-view-mode == 2: InnerGlass {
+                        height: 52px;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 14px;
+
+                            VisionSlider {
+                                horizontal-stretch: 1;
+                                label: "JioDive Top Wheel (Lens IPD)";
+                                value-text: (Math.round(sim-ipd-mm * 10) / 10) + " mm";
+                                minimum: 58.0;
+                                maximum: 70.0;
+                                value <=> sim-ipd-mm;
+                                accent: #F59E0B;
+                                changed => { root.match-wheels-clicked(); }
+                            }
+                            VisionSlider {
+                                horizontal-stretch: 1;
+                                label: "JioDive Side Wheel (Focus / FOV)";
+                                value-text: Math.round(sim-lens-mm) + " mm";
+                                minimum: 44.0;
+                                maximum: 58.0;
+                                value <=> sim-lens-mm;
+                                accent: #38BDF8;
+                                changed => { root.match-wheels-clicked(); }
+                            }
+                            VisionButton {
+                                width: 136px;
+                                y: (parent.height - self.height) / 2;
+                                label: "Sync Export to Wheels";
+                                active: true;
+                                enabled: has-movie && !is-converting;
+                                clicked => { root.match-wheels-clicked(); }
+                            }
+                        }
+                    }
+
+                    InnerGlass {
+                        height: 54px;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            alignment: stretch;
+
+                            VisionButton {
+                                width: 64px;
+                                label: is-playing ? "Pause" : "Play";
+                                active: is-playing;
+                                enabled: has-movie && ffmpeg-available;
+                                clicked => { root.toggle-play-clicked(); }
+                            }
+                            VisionButton {
+                                width: 46px;
+                                label: "-10s";
+                                enabled: has-movie && ffmpeg-available;
+                                clicked => { root.step-back-clicked(); }
+                            }
+                            VisionButton {
+                                width: 46px;
+                                label: "+10s";
+                                enabled: has-movie && ffmpeg-available;
+                                clicked => { root.step-forward-clicked(); }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                background: transparent;
+                                Rectangle {
+                                    y: 11px;
+                                    height: 6px;
+                                    width: parent.width;
+                                    border-radius: 3px;
+                                    background: #07090F;
+                                    border-width: 1px;
+                                    border-color: #FFFFFF14;
+                                    Rectangle {
+                                        x: 0;
+                                        y: 0;
+                                        height: parent.height;
+                                        width: Math.clamp(current-time-secs / Math.max(0.1, movie-duration-secs), 0.0, 1.0) * parent.width;
+                                        border-radius: 3px;
+                                        background: #38BDF8;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 12px;
+                                    height: 12px;
+                                    y: 8px;
+                                    x: Math.clamp(current-time-secs / Math.max(0.1, movie-duration-secs), 0.0, 1.0) * (parent.width - self.width);
+                                    border-radius: 6px;
+                                    background: #F8FAFC;
+                                    border-width: 2px;
+                                    border-color: #38BDF8;
+                                }
+                                seek_ta := TouchArea {
+                                    enabled: has-movie && ffmpeg-available;
+                                    mouse-cursor: self.enabled ? pointer : default;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                            current-time-secs = Math.clamp(self.mouse-x / parent.width, 0.0, 1.0) * movie-duration-secs;
+                                            root.seek-preview(current-time-secs);
+                                        } else if (ev.kind == PointerEventKind.up) {
+                                            current-time-secs = Math.clamp(self.mouse-x / parent.width, 0.0, 1.0) * movie-duration-secs;
+                                            root.seek-commit(current-time-secs);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                width: 128px;
+                                text: current-time-str + " / " + movie-duration-str;
+                                color: #E2E8F0;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
