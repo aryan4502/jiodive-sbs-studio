@@ -3,6 +3,7 @@ package com.jiodive.sbsplayer
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -18,10 +19,14 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -35,20 +40,46 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val APP_VERSION = "v1.1.2"
+        private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
+    }
+
+    private lateinit var homeScreen: ScrollView
+    private lateinit var playerContainer: FrameLayout
+    private lateinit var settingsOverlay: FrameLayout
 
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: VrSbsRenderer
     private var player: ExoPlayer? = null
 
     private lateinit var hudRoot: LinearLayout
-    private lateinit var opticsPanel: LinearLayout
-    private lateinit var emptyOverlay: LinearLayout
     private lateinit var subLeftView: TextView
     private lateinit var subRightView: TextView
 
+    // Home UI views
+    private lateinit var homeMovieLabel: TextView
+    private lateinit var homeSubLabel: TextView
+    private lateinit var startVrBtn: Button
+    private lateinit var homeScaleLabel: TextView
+    private lateinit var homeIpdLabel: TextView
+    private lateinit var homeWarpLabel: TextView
+    private lateinit var homeScaleSeek: SeekBar
+    private lateinit var homeIpdSeek: SeekBar
+    private lateinit var homeWarpSeek: SeekBar
+    private lateinit var homeZoomBtn: Button
+
+    // Player HUD views
     private lateinit var titleText: TextView
     private lateinit var statsText: TextView
     private lateinit var playPauseBtn: Button
@@ -57,13 +88,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var seekBar: SeekBar
     private lateinit var timeText: TextView
 
-    private lateinit var scaleLabel: TextView
-    private lateinit var ipdLabel: TextView
-    private lateinit var warpLabel: TextView
-    private lateinit var scaleSeek: SeekBar
-    private lateinit var ipdSeek: SeekBar
-    private lateinit var warpSeek: SeekBar
-    private lateinit var zoomBtn: Button
+    // Settings / OTA UI views
+    private lateinit var updateStatusText: TextView
+    private lateinit var updateNotesText: TextView
+    private lateinit var updateProgressBar: ProgressBar
+    private lateinit var checkUpdateBtn: Button
+    private lateinit var installUpdateBtn: Button
 
     private var currentVideoUri: Uri? = null
     private var currentSubUri: Uri? = null
@@ -72,10 +102,14 @@ class MainActivity : AppCompatActivity() {
     private var subsEnabled: Boolean = true
     private var hudVisible: Boolean = true
     private var isSeeking: Boolean = false
+    private var isInVrPlayer: Boolean = false
+
+    private var pendingApkUrl: String? = null
+    private var pendingApkSize: Long = 0L
 
     private val handler = Handler(Looper.getMainLooper())
     private val autoHideHud = Runnable {
-        if (player?.isPlaying == true && opticsPanel.visibility != View.VISIBLE) {
+        if (isInVrPlayer && player?.isPlaying == true) {
             hudVisible = false
             hudRoot.visibility = View.GONE
         }
@@ -84,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     private val timeUpdater = object : Runnable {
         override fun run() {
             val p = player
-            if (p != null && !isSeeking) {
+            if (isInVrPlayer && p != null && !isSeeking) {
                 val dur = p.duration.coerceAtLeast(1L)
                 val pos = p.currentPosition.coerceIn(0L, dur)
                 seekBar.max = 1000
@@ -92,11 +126,8 @@ class MainActivity : AppCompatActivity() {
                 timeText.text = "${fmtTime(pos)} / ${fmtTime(dur)}"
             }
             lastTickCount++
-            if (lastTickCount % 2 == 0) {
+            if (isInVrPlayer && lastTickCount % 2 == 0) {
                 val fps = renderer.consumeFps()
-                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                val memInfo = ActivityManager.MemoryInfo()
-                am.getMemoryInfo(memInfo)
                 val appMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024f * 1024f)
                 val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
                 statsText.text = String.format("RAM: %.0fMB | %dfps | Offline", appMb + nativeMb, fps)
@@ -109,221 +140,287 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 try {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 } catch (_: Exception) {}
                 currentVideoUri = uri
-                currentSubUri = null
-                loadMedia(uri, null)
-                emptyOverlay.visibility = View.GONE
-                handler.removeCallbacks(autoHideHud)
-                handler.postDelayed(autoHideHud, 3000)
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Selected Movie"
+                homeMovieLabel.text = "Selected: $name"
+                homeMovieLabel.setTextColor(Color.parseColor("#34D399"))
+                startVrBtn.isEnabled = true
+                startVrBtn.alpha = 1.0f
             }
         }
 
     private val pickSubLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {}
                 currentSubUri = uri
-                currentVideoUri?.let { vUri ->
-                    val pos = player?.currentPosition ?: 0L
-                    loadMedia(vUri, uri, pos)
-                }
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "subtitle.srt"
+                homeSubLabel.text = "External Sub: $name"
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        hideSystemBars()
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#06080E"))
         }
 
-        // 1. OpenGL ES 3.0 60 FPS Live SBS View
-        glView = GLSurfaceView(this).apply {
-            setEGLContextClientVersion(3)
-        }
-        renderer = VrSbsRenderer(
-            onSurfaceReady = { surface ->
-                runOnUiThread {
-                    initPlayer(surface)
+        // 1. Portrait Home Screen
+        homeScreen = buildHomeScreen()
+        root.addView(homeScreen, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+
+        // 2. Full-Screen Landscape Live VR Player Container
+        playerContainer = buildPlayerContainer()
+        playerContainer.visibility = View.GONE
+        root.addView(playerContainer, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+
+        // 3. Settings & OTA Updates Modal Overlay
+        settingsOverlay = buildSettingsOverlay()
+        settingsOverlay.visibility = View.GONE
+        root.addView(settingsOverlay, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+
+        setContentView(root)
+        applyPixel9aFirstPreset()
+        handler.post(timeUpdater)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (settingsOverlay.visibility == View.VISIBLE) {
+                    settingsOverlay.visibility = View.GONE
+                } else if (isInVrPlayer) {
+                    exitVrPlayer()
+                } else {
+                    finish()
                 }
-            },
-            requestRender = {
-                glView.requestRender()
             }
+        })
+    }
+
+    private fun buildHomeScreen(): ScrollView {
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(24), dp(18), dp(24))
+        }
+
+        // Top Header with Settings Icon
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = glassBg("#D9141A26", "#22FFFFFF")
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val appTitle = TextView(this).apply {
+            text = "JIODIVE VR PLAYER"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val appSub = TextView(this).apply {
+            text = "Pixel 9a Live SBS • $APP_VERSION"
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        }
+        titleCol.addView(appTitle)
+        titleCol.addView(appSub)
+        val settingsBtn = createGlassButton("⚙ Settings", active = true) {
+            settingsOverlay.visibility = View.VISIBLE
+        }
+        header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(settingsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
+        col.addView(header)
+
+        // Card 1: Select Movie
+        val card1 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#CC111622", "#1FFFFFFF")
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        card1.addView(sectionLabel("1. SELECT MOVIE (OFFLINE)"))
+        val pickBtn = createGlassButton("Select Movie from Phone", primary = false, active = true) {
+            pickMovieLauncher.launch(arrayOf("*/*"))
+        }
+        card1.addView(pickBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
+            topMargin = dp(8)
+        })
+        homeMovieLabel = TextView(this).apply {
+            text = "No movie selected (supports .mp4, .mkv & extensionless files)"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        card1.addView(homeMovieLabel)
+
+        val subRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        homeSubLabel = TextView(this).apply {
+            text = "Subtitles: Embedded (Auto)"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        }
+        val pickSrtBtn = createGlassButton("Pick .SRT") { pickSubLauncher.launch(arrayOf("*/*")) }
+        subRow.addView(homeSubLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        subRow.addView(pickSrtBtn, LinearLayout.LayoutParams(dp(92), dp(32)))
+        card1.addView(subRow)
+        col.addView(card1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
+
+        // Card 2: Presets & Calibration
+        val card2 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#CC111622", "#1FFFFFFF")
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        card2.addView(sectionLabel("2. PIXEL 9a + JIODIVE PRESETS"))
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val p1Btn = createGlassButton("Pixel 9a First Preset", active = true) { applyPixel9aFirstPreset() }
+        val p2Btn = createGlassButton("Far-Lens HD") { applyFarLensPreset() }
+        presetRow.addView(p1Btn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        presetRow.addView(p2Btn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        card2.addView(presetRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(10)
+        })
+
+        homeScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
+        homeScaleSeek = SeekBar(this).apply {
+            max = 35
+            progress = 10
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                val pct = 60 + p
+                renderer.screenScale = pct / 100f
+                homeScaleLabel.text = "JioDive Safe Screen Size: $pct%"
+            })
+        }
+        homeIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
+        homeIpdSeek = SeekBar(this).apply {
+            max = 180
+            progress = 90
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                renderer.inwardShiftNorm = p / 1212f
+                homeIpdLabel.text = "Eye Inward IPD Shift: +$p px"
+            })
+        }
+        homeWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 11f }
+        homeWarpSeek = SeekBar(this).apply {
+            max = 25
+            progress = 14
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                renderer.barrelStrength = p / 100f
+                homeWarpLabel.text = "YouTube VR Barrel Warp: $p%"
+            })
+        }
+        homeZoomBtn = createGlassButton("Framing: Fit Full") {
+            renderer.cinemaZoom = !renderer.cinemaZoom
+            homeZoomBtn.text = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
+        }
+
+        card2.addView(homeScaleLabel)
+        card2.addView(homeScaleSeek)
+        card2.addView(homeIpdLabel)
+        card2.addView(homeIpdSeek)
+        card2.addView(homeWarpLabel)
+        card2.addView(homeWarpSeek)
+        card2.addView(homeZoomBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply {
+            topMargin = dp(8)
+        })
+        col.addView(card2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
+
+        // Step 3: Start Live VR Playback
+        startVrBtn = createGlassButton("▶  Start Live VR Playback (SBS)", primary = true) {
+            currentVideoUri?.let { enterVrPlayer(it, currentSubUri) }
+        }.apply {
+            isEnabled = false
+            alpha = 0.45f
+        }
+        col.addView(startVrBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+            topMargin = dp(18)
+        })
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun buildPlayerContainer(): FrameLayout {
+        val container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+
+        glView = GLSurfaceView(this).apply { setEGLContextClientVersion(3) }
+        renderer = VrSbsRenderer(
+            onSurfaceReady = { surface -> runOnUiThread { initPlayer(surface) } },
+            requestRender = { glView.requestRender() }
         )
         glView.setRenderer(renderer)
         glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         glView.setOnClickListener {
             hudVisible = !hudVisible
             hudRoot.visibility = if (hudVisible) View.VISIBLE else View.GONE
+            handler.removeCallbacks(autoHideHud)
+            if (hudVisible) handler.postDelayed(autoHideHud, 3500)
         }
-        root.addView(glView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        container.addView(glView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
 
-        // 2. Dual Mirrored VR Subtitles (Left & Right Eye)
+        // Mirrored Subtitles
         val subRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.BOTTOM
-            setPadding(0, 0, 0, dp(42))
+            setPadding(0, 0, 0, dp(36))
         }
         subLeftView = createSubtitleView()
         subRightView = createSubtitleView()
         subRow.addView(subLeftView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         subRow.addView(subRightView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(subRow, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        container.addView(subRow, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
 
-        // 3. Initial Empty State Card
-        emptyOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#CC06080E"))
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-        }
-        val appTitle = TextView(this).apply {
-            text = "JIODIVE VR PLAYER"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        }
-        val appSub = TextView(this).apply {
-            text = "Live 60 FPS Side-by-Side Playback • Zero Export Needed"
-            setTextColor(Color.parseColor("#7DD3FC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(20))
-        }
-        val openFirstBtn = createGlassButton("Select Movie from Phone", primary = true) {
-            pickMovieLauncher.launch(arrayOf("*/*"))
-        }
-        emptyOverlay.addView(appTitle)
-        emptyOverlay.addView(appSub)
-        emptyOverlay.addView(openFirstBtn, LinearLayout.LayoutParams(dp(260), dp(46)))
-        root.addView(emptyOverlay, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-
-        // 4. Translucent HUD Overlay
-        hudRoot = buildHudOverlay()
-        root.addView(hudRoot, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-
-        setContentView(root)
-        applyPixel9aFirstPreset()
-        handler.post(timeUpdater)
-    }
-
-    private fun buildHudOverlay(): LinearLayout {
-        val outer = LinearLayout(this).apply {
+        // Minimal Translucent HUD
+        hudRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
-
-        // Top Bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = glassBg("#CC111622", "#33FFFFFF")
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
+        val exitBtn = createGlassButton("← Exit") { exitVrPlayer() }
         titleText = TextView(this).apply {
-            text = "JioDive VR Player"
+            text = "Live VR"
             setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
+            setPadding(dp(10), 0, dp(6), 0)
         }
         statsText = TextView(this).apply {
             text = "RAM: --MB | 0fps | Offline"
             setTextColor(Color.parseColor("#34D399"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.MONOSPACE
-            setPadding(dp(8), 0, dp(6), 0)
         }
-        val openBtn = createGlassButton("Open Movie") { pickMovieLauncher.launch(arrayOf("*/*")) }
-        val p1Btn = createGlassButton("Pixel 9a First") { applyPixel9aFirstPreset() }
-        val p2Btn = createGlassButton("Far-Lens HD") { applyFarLensPreset() }
         audioBtn = createGlassButton("Audio") { cycleAudioTrack() }
         subsBtn = createGlassButton("Subs: ON") { toggleSubtitles() }
-        val srtBtn = createGlassButton(".SRT") { pickSubLauncher.launch(arrayOf("*/*")) }
-        val opticsBtn = createGlassButton("Optics", active = true) {
-            opticsPanel.visibility = if (opticsPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
-
+        topBar.addView(exitBtn, LinearLayout.LayoutParams(dp(68), dp(32)))
         topBar.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(statsText)
-        listOf(openBtn, p1Btn, p2Btn, audioBtn, subsBtn, srtBtn, opticsBtn).forEach { b ->
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                marginStart = dp(6)
-            }
-            topBar.addView(b, lp)
-        }
-        outer.addView(topBar, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        topBar.addView(audioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(8) })
+        topBar.addView(subsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
+        hudRoot.addView(topBar)
+        hudRoot.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
-        // Collapsible Live Optics Panel
-        opticsPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            background = glassBg("#D9111622", "#3338BDF8")
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-        }
-        scaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
-        scaleSeek = SeekBar(this).apply {
-            max = 35 // 60..95
-            progress = 10
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                val pct = 60 + p
-                renderer.screenScale = pct / 100f
-                scaleLabel.text = "Screen Size: $pct%"
-                glView.requestRender()
-            })
-        }
-        ipdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
-        ipdSeek = SeekBar(this).apply {
-            max = 180
-            progress = 90
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                renderer.inwardShiftNorm = p / 1212f
-                ipdLabel.text = "Eye Inward IPD Shift: +$p px"
-                glView.requestRender()
-            })
-        }
-        warpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 11f }
-        warpSeek = SeekBar(this).apply {
-            max = 25
-            progress = 14
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                renderer.barrelStrength = p / 100f
-                warpLabel.text = "YouTube VR Barrel Warp: $p%"
-                glView.requestRender()
-            })
-        }
-        zoomBtn = createGlassButton("Framing: Fit Full") {
-            renderer.cinemaZoom = !renderer.cinemaZoom
-            zoomBtn.text = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
-            glView.requestRender()
-        }
-
-        opticsPanel.addView(scaleLabel)
-        opticsPanel.addView(scaleSeek)
-        opticsPanel.addView(ipdLabel)
-        opticsPanel.addView(ipdSeek)
-        opticsPanel.addView(warpLabel)
-        opticsPanel.addView(warpSeek)
-        opticsPanel.addView(zoomBtn, LinearLayout.LayoutParams(dp(170), dp(34)).apply { topMargin = dp(6) })
-
-        val opticsLp = LinearLayout.LayoutParams(dp(320), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.END
-            topMargin = dp(8)
-        }
-        outer.addView(opticsPanel, opticsLp)
-
-        // Spacer
-        outer.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-
-        // Bottom Transport Bar
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -353,8 +450,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
                         val dur = player?.duration?.coerceAtLeast(1L) ?: 1L
-                        val target = (dur * progress) / 1000L
-                        timeText.text = "${fmtTime(target)} / ${fmtTime(dur)}"
+                        timeText.text = "${fmtTime((dur * progress) / 1000L)} / ${fmtTime(dur)}"
                     }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
@@ -371,18 +467,218 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
         }
-
-        bottomBar.addView(playPauseBtn, LinearLayout.LayoutParams(dp(72), dp(34)))
-        bottomBar.addView(backBtn, LinearLayout.LayoutParams(dp(54), dp(34)).apply { marginStart = dp(6) })
-        bottomBar.addView(fwdBtn, LinearLayout.LayoutParams(dp(54), dp(34)).apply { marginStart = dp(6) })
+        bottomBar.addView(playPauseBtn, LinearLayout.LayoutParams(dp(68), dp(32)))
+        bottomBar.addView(backBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginStart = dp(6) })
+        bottomBar.addView(fwdBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginStart = dp(6) })
         bottomBar.addView(seekBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(8)
             marginEnd = dp(8)
         })
         bottomBar.addView(timeText)
-        outer.addView(bottomBar, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        hudRoot.addView(bottomBar)
 
-        return outer
+        container.addView(hudRoot, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        return container
+    }
+
+    private fun buildSettingsOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CC05070B"))
+            setOnClickListener { settingsOverlay.visibility = View.GONE }
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#F0141A26", "#4438BDF8")
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setOnClickListener { /* absorb */ }
+        }
+        val title = TextView(this).apply {
+            text = "SETTINGS & OTA UPDATES ($APP_VERSION)"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        updateStatusText = TextView(this).apply {
+            text = "Tap 'Check for Updates' to check for new APK releases."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        updateNotesText = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, 0, 0, dp(10))
+        }
+        updateProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        checkUpdateBtn = createGlassButton("Check for Updates", active = true) { checkOtaUpdate() }
+        installUpdateBtn = createGlassButton("Download & Install", primary = true) { downloadAndInstallApk() }.apply {
+            visibility = View.GONE
+        }
+        val closeBtn = createGlassButton("Close") { settingsOverlay.visibility = View.GONE }
+
+        btnRow.addView(checkUpdateBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        btnRow.addView(installUpdateBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        btnRow.addView(closeBtn, LinearLayout.LayoutParams(dp(76), dp(38)))
+
+        card.addView(title)
+        card.addView(updateStatusText)
+        card.addView(updateNotesText)
+        card.addView(updateProgressBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)).apply {
+            bottomMargin = dp(10)
+        })
+        card.addView(btnRow)
+
+        val lp = FrameLayout.LayoutParams(dp(340), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        overlay.addView(card, lp)
+        return overlay
+    }
+
+    private fun enterVrPlayer(videoUri: Uri, subUri: Uri?) {
+        isInVrPlayer = true
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        hideSystemBars()
+        homeScreen.visibility = View.GONE
+        playerContainer.visibility = View.VISIBLE
+        hudVisible = true
+        hudRoot.visibility = View.VISIBLE
+        loadMedia(videoUri, subUri)
+        handler.removeCallbacks(autoHideHud)
+        handler.postDelayed(autoHideHud, 3500)
+    }
+
+    private fun exitVrPlayer() {
+        isInVrPlayer = false
+        player?.pause()
+        handler.removeCallbacks(autoHideHud)
+        playerContainer.visibility = View.GONE
+        homeScreen.visibility = View.VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        showSystemBars()
+    }
+
+    private fun checkOtaUpdate() {
+        checkUpdateBtn.isEnabled = false
+        updateStatusText.text = "Checking for updates..."
+        updateNotesText.text = ""
+        installUpdateBtn.visibility = View.GONE
+
+        thread {
+            try {
+                val conn = (URL("https://api.github.com/repos/$GITHUB_REPO/releases/latest").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "JioDive-VR-Android")
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val body = conn.inputStream.bufferedReader().readText()
+                val json = JSONObject(body)
+                val latestTag = json.optString("tag_name", APP_VERSION)
+                val notes = json.optString("body", "").lines().filter { it.isNotBlank() }.take(4).joinToString("\n")
+                val assets = json.optJSONArray("assets")
+                var apkUrl = ""
+                var apkSize = 0L
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        if (a.optString("name").equals("JioDive_VR_Player.apk", ignoreCase = true)) {
+                            apkUrl = a.optString("browser_download_url")
+                            apkSize = a.optLong("size", 0L)
+                            break
+                        }
+                    }
+                }
+                val isNewer = isNewerVersion(latestTag, APP_VERSION) && apkUrl.isNotEmpty()
+                runOnUiThread {
+                    checkUpdateBtn.isEnabled = true
+                    if (isNewer) {
+                        pendingApkUrl = apkUrl
+                        pendingApkSize = apkSize
+                        val mb = apkSize / (1024.0 * 1024.0)
+                        updateStatusText.text = String.format("Update %s Available (%.1f MB)", latestTag, mb)
+                        updateNotesText.text = notes.ifBlank { "Performance & JioDive VR improvements." }
+                        installUpdateBtn.visibility = View.VISIBLE
+                    } else {
+                        updateStatusText.text = "You are on the latest version ($latestTag)."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    checkUpdateBtn.isEnabled = true
+                    updateStatusText.text = "Offline or unable to check updates."
+                }
+            }
+        }
+    }
+
+    private fun downloadAndInstallApk() {
+        val urlStr = pendingApkUrl ?: return
+        installUpdateBtn.isEnabled = false
+        updateProgressBar.visibility = View.VISIBLE
+        updateProgressBar.progress = 0
+
+        thread {
+            try {
+                val outFile = File(cacheDir, "JioDive_VR_Player_update.apk")
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                }
+                val total = if (pendingApkSize > 0) pendingApkSize else conn.contentLengthLong.coerceAtLeast(1L)
+                var downloaded = 0L
+                val startNs = System.nanoTime()
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            val elapsedSec = ((System.nanoTime() - startNs) / 1e9).coerceAtLeast(0.1)
+                            val speedMb = (downloaded / (1024.0 * 1024.0)) / elapsedSec
+                            runOnUiThread {
+                                updateProgressBar.progress = pct
+                                updateStatusText.text = String.format("Downloading: %d%% (%.2f MB/s)", pct, speedMb)
+                            }
+                        }
+                    }
+                }
+
+                val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runOnUiThread {
+                    installUpdateBtn.isEnabled = true
+                    updateStatusText.text = "Opening Android installer..."
+                    startActivity(intent)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    installUpdateBtn.isEnabled = true
+                    updateStatusText.text = "Download failed: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        val l = latest.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val c = current.trim().removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(l.size, c.size)) {
+            val lv = l.getOrElse(i) { 0 }
+            val cv = c.getOrElse(i) { 0 }
+            if (lv != cv) return lv > cv
+        }
+        return false
     }
 
     private fun initPlayer(surface: android.view.Surface) {
@@ -394,32 +690,32 @@ class MainActivity : AppCompatActivity() {
             .setLoadControl(loadControl)
             .build()
             .apply {
-            setVideoSurface(surface)
-            addListener(object : Player.Listener {
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (videoSize.width > 0 && videoSize.height > 0) {
-                        renderer.videoAspect = videoSize.width.toFloat() / videoSize.height.toFloat()
-                        glView.requestRender()
+                setVideoSurface(surface)
+                addListener(object : Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            renderer.videoAspect = videoSize.width.toFloat() / videoSize.height.toFloat()
+                            glView.requestRender()
+                        }
                     }
-                }
-                override fun onCues(cueGroup: CueGroup) {
-                    val txt = cueGroup.cues.joinToString("\n") { it.text?.toString() ?: "" }.trim()
-                    val vis = if (subsEnabled && txt.isNotEmpty()) View.VISIBLE else View.GONE
-                    subLeftView.text = txt
-                    subRightView.text = txt
-                    subLeftView.visibility = vis
-                    subRightView.visibility = vis
-                }
-                override fun onTracksChanged(tracks: Tracks) {
-                    val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-                    audioTrackCount = audioGroups.size
-                    audioBtn.text = if (audioTrackCount > 1) "Audio #${audioTrackIndex + 1}" else "Audio"
-                }
-            })
-        }
+                    override fun onCues(cueGroup: CueGroup) {
+                        val txt = cueGroup.cues.joinToString("\n") { it.text?.toString() ?: "" }.trim()
+                        val vis = if (subsEnabled && txt.isNotEmpty()) View.VISIBLE else View.GONE
+                        subLeftView.text = txt
+                        subRightView.text = txt
+                        subLeftView.visibility = vis
+                        subRightView.visibility = vis
+                    }
+                    override fun onTracksChanged(tracks: Tracks) {
+                        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        audioTrackCount = audioGroups.size
+                        audioBtn.text = if (audioTrackCount > 1) "Audio #${audioTrackIndex + 1}" else "Audio"
+                    }
+                })
+            }
     }
 
-    private fun loadMedia(videoUri: Uri, subUri: Uri?, seekMs: Long = 0L) {
+    private fun loadMedia(videoUri: Uri, subUri: Uri?) {
         val p = player ?: return
         val builder = MediaItem.Builder().setUri(videoUri)
         if (subUri != null) {
@@ -432,7 +728,6 @@ class MainActivity : AppCompatActivity() {
         titleText.text = videoUri.lastPathSegment?.substringAfterLast('/') ?: "Movie"
         p.setMediaItem(builder.build())
         p.prepare()
-        if (seekMs > 0L) p.seekTo(seekMs)
         p.playWhenReady = true
         playPauseBtn.text = "Pause"
     }
@@ -442,13 +737,13 @@ class MainActivity : AppCompatActivity() {
         renderer.screenScale = 0.70f
         renderer.inwardShiftNorm = 90f / 1212f
         renderer.barrelStrength = 0.14f
-        scaleSeek.progress = 10
-        ipdSeek.progress = 90
-        warpSeek.progress = 14
-        scaleLabel.text = "Screen Size: 70%"
-        ipdLabel.text = "Eye Inward IPD Shift: +90 px"
-        warpLabel.text = "YouTube VR Barrel Warp: 14%"
-        zoomBtn.text = "Framing: Fit Full"
+        homeScaleSeek.progress = 10
+        homeIpdSeek.progress = 90
+        homeWarpSeek.progress = 14
+        homeScaleLabel.text = "JioDive Safe Screen Size: 70%"
+        homeIpdLabel.text = "Eye Inward IPD Shift: +90 px"
+        homeWarpLabel.text = "YouTube VR Barrel Warp: 14%"
+        homeZoomBtn.text = "Framing: Fit Full"
         glView.requestRender()
     }
 
@@ -457,13 +752,13 @@ class MainActivity : AppCompatActivity() {
         renderer.screenScale = 0.82f
         renderer.inwardShiftNorm = 130f / 1920f
         renderer.barrelStrength = 0.06f
-        scaleSeek.progress = 22
-        ipdSeek.progress = 82
-        warpSeek.progress = 6
-        scaleLabel.text = "Screen Size: 82%"
-        ipdLabel.text = "Eye Inward IPD Shift: +82 px"
-        warpLabel.text = "YouTube VR Barrel Warp: 6%"
-        zoomBtn.text = "Framing: Fit Full"
+        homeScaleSeek.progress = 22
+        homeIpdSeek.progress = 82
+        homeWarpSeek.progress = 6
+        homeScaleLabel.text = "JioDive Safe Screen Size: 82%"
+        homeIpdLabel.text = "Eye Inward IPD Shift: +82 px"
+        homeWarpLabel.text = "YouTube VR Barrel Warp: 6%"
+        homeZoomBtn.text = "Framing: Fit Full"
         glView.requestRender()
     }
 
@@ -493,6 +788,13 @@ class MainActivity : AppCompatActivity() {
             subLeftView.visibility = View.GONE
             subRightView.visibility = View.GONE
         }
+    }
+
+    private fun sectionLabel(txt: String): TextView = TextView(this).apply {
+        text = txt
+        setTextColor(Color.parseColor("#8E9BAE"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        typeface = Typeface.DEFAULT_BOLD
     }
 
     private fun createSubtitleView(): TextView = TextView(this).apply {
@@ -546,6 +848,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showSystemBars() {
+        WindowInsetsControllerCompat(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+    }
+
     private fun fmtTime(ms: Long): String {
         val total = (ms / 1000L).coerceAtLeast(0L)
         val h = total / 3600
@@ -559,6 +865,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(timeUpdater)
+        handler.removeCallbacks(autoHideHud)
         player?.release()
         renderer.release()
     }
