@@ -21,6 +21,9 @@ class VrSbsRenderer(
     @Volatile var barrelStrength: Float = 0.14f
     @Volatile var cinemaZoom: Boolean = false
     @Volatile var videoAspect: Float = 16f / 9f
+    private val renderedFrames = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun consumeFps(): Int = renderedFrames.getAndSet(0)
 
     private var viewWidth: Int = 1
     private var viewHeight: Int = 1
@@ -199,6 +202,7 @@ class VrSbsRenderer(
         GLES30.glViewport(halfW, 0, viewWidth - halfW, viewHeight)
         GLES30.glUniform1f(uShiftLoc, -inwardShiftNorm)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        renderedFrames.incrementAndGet()
     }
 
     fun release() {

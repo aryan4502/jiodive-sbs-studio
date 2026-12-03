@@ -1,5 +1,8 @@
 package com.jiodive.sbsplayer
 
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -30,6 +33,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.roundToInt
 
@@ -46,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var subRightView: TextView
 
     private lateinit var titleText: TextView
+    private lateinit var statsText: TextView
     private lateinit var playPauseBtn: Button
     private lateinit var audioBtn: Button
     private lateinit var subsBtn: Button
@@ -69,6 +74,13 @@ class MainActivity : AppCompatActivity() {
     private var isSeeking: Boolean = false
 
     private val handler = Handler(Looper.getMainLooper())
+    private val autoHideHud = Runnable {
+        if (player?.isPlaying == true && opticsPanel.visibility != View.VISIBLE) {
+            hudVisible = false
+            hudRoot.visibility = View.GONE
+        }
+    }
+    private var lastTickCount = 0
     private val timeUpdater = object : Runnable {
         override fun run() {
             val p = player
@@ -79,6 +91,16 @@ class MainActivity : AppCompatActivity() {
                 seekBar.progress = ((pos * 1000L) / dur).toInt()
                 timeText.text = "${fmtTime(pos)} / ${fmtTime(dur)}"
             }
+            lastTickCount++
+            if (lastTickCount % 2 == 0) {
+                val fps = renderer.consumeFps()
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(memInfo)
+                val appMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024f * 1024f)
+                val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
+                statsText.text = String.format("RAM: %.0fMB | %dfps | Offline", appMb + nativeMb, fps)
+            }
             handler.postDelayed(this, 500)
         }
     }
@@ -86,10 +108,18 @@ class MainActivity : AppCompatActivity() {
     private val pickMovieLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
                 currentVideoUri = uri
                 currentSubUri = null
                 loadMedia(uri, null)
                 emptyOverlay.visibility = View.GONE
+                handler.removeCallbacks(autoHideHud)
+                handler.postDelayed(autoHideHud, 3000)
             }
         }
 
@@ -205,6 +235,13 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
         }
+        statsText = TextView(this).apply {
+            text = "RAM: --MB | 0fps | Offline"
+            setTextColor(Color.parseColor("#34D399"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), 0, dp(6), 0)
+        }
         val openBtn = createGlassButton("Open Movie") { pickMovieLauncher.launch(arrayOf("*/*")) }
         val p1Btn = createGlassButton("Pixel 9a First") { applyPixel9aFirstPreset() }
         val p2Btn = createGlassButton("Far-Lens HD") { applyFarLensPreset() }
@@ -216,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         topBar.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(statsText)
         listOf(openBtn, p1Btn, p2Btn, audioBtn, subsBtn, srtBtn, opticsBtn).forEach { b ->
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
                 marginStart = dp(6)
@@ -349,7 +387,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun initPlayer(surface: android.view.Surface) {
         if (player != null) return
-        player = ExoPlayer.Builder(this).build().apply {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .build()
+        player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
             setVideoSurface(surface)
             addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
