@@ -16,9 +16,9 @@ class VrSbsRenderer(
     private val requestRender: () -> Unit
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
-    @Volatile var screenScale: Float = 0.70f
-    @Volatile var inwardShiftNorm: Float = 0.074f // +90px on 1212px half-width
-    @Volatile var barrelStrength: Float = 0.14f
+    @Volatile var screenScale: Float = 0.65f
+    @Volatile var inwardShiftNorm: Float = 95f / 1212f // +95px inward away from left rounded corner
+    @Volatile var barrelStrength: Float = 0.12f
     @Volatile var offsetXNorm: Float = 0.0f
     @Volatile var offsetYNorm: Float = 0.0f
     @Volatile var cinemaZoom: Boolean = false
