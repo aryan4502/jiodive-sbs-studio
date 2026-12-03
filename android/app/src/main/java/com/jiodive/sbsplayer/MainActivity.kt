@@ -1,6 +1,7 @@
 package com.jiodive.sbsplayer
 
 import android.app.ActivityManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -10,9 +11,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -41,8 +46,16 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -54,7 +67,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val APP_VERSION = "v1.1.4"
+        private const val APP_VERSION = "v1.2.0"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
     }
 
@@ -74,6 +87,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeMovieLabel: TextView
     private lateinit var homeSubLabel: TextView
     private lateinit var startVrBtn: Button
+    private lateinit var exportVrBtn: Button
+    private lateinit var exportCard: LinearLayout
+    private lateinit var exportStatusText: TextView
+    private lateinit var exportProgressBar: ProgressBar
+    private lateinit var cancelExportBtn: Button
     private lateinit var homeScaleLabel: TextView
     private lateinit var homeIpdLabel: TextView
     private lateinit var homeWarpLabel: TextView
@@ -85,6 +103,15 @@ class MainActivity : AppCompatActivity() {
     // Player HUD views
     private lateinit var titleText: TextView
     private lateinit var statsText: TextView
+    private lateinit var lensTuneBtn: Button
+    private lateinit var lensTunePanel: LinearLayout
+    private lateinit var liveScaleLabel: TextView
+    private lateinit var liveIpdLabel: TextView
+    private lateinit var liveWarpLabel: TextView
+    private lateinit var liveScaleSeek: SeekBar
+    private lateinit var liveIpdSeek: SeekBar
+    private lateinit var liveWarpSeek: SeekBar
+    private lateinit var liveZoomBtn: Button
     private lateinit var playPauseBtn: Button
     private lateinit var audioBtn: Button
     private lateinit var subsBtn: Button
@@ -99,11 +126,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var installUpdateBtn: Button
 
     private var currentVideoUri: Uri? = null
+    private var currentVideoName: String = "Movie"
     private var currentSubUri: Uri? = null
+    private var activeTransformer: Transformer? = null
+    private var isExporting: Boolean = false
     private var audioTrackIndex: Int = 0
     private var audioTrackCount: Int = 0
     private var subsEnabled: Boolean = true
     private var hudVisible: Boolean = true
+    private var lensTuneVisible: Boolean = false
     private var isSeeking: Boolean = false
     private var isInVrPlayer: Boolean = false
     private var pendingPlayAfterSurface: Boolean = false
@@ -113,7 +144,7 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val autoHideHud = Runnable {
-        if (isInVrPlayer && player?.isPlaying == true) {
+        if (isInVrPlayer && player?.isPlaying == true && !lensTuneVisible) {
             hudVisible = false
             hudRoot.visibility = View.GONE
         }
@@ -147,11 +178,17 @@ class MainActivity : AppCompatActivity() {
                     contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 } catch (_: Exception) {}
                 currentVideoUri = uri
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Selected Movie"
-                homeMovieLabel.text = "Selected: $name"
+                val (name, sizeStr) = resolveDisplayNameAndSize(uri)
+                currentVideoName = name
+                homeMovieLabel.text = if (sizeStr.isNotEmpty()) "✓ Selected: $name ($sizeStr)" else "✓ Selected: $name"
                 homeMovieLabel.setTextColor(Color.parseColor("#34D399"))
+                homeMovieLabel.typeface = Typeface.DEFAULT_BOLD
                 startVrBtn.isEnabled = true
                 startVrBtn.alpha = 1.0f
+                if (!isExporting) {
+                    exportVrBtn.isEnabled = true
+                    exportVrBtn.alpha = 1.0f
+                }
             }
         }
 
@@ -162,7 +199,7 @@ class MainActivity : AppCompatActivity() {
                     contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 } catch (_: Exception) {}
                 currentSubUri = uri
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "subtitle.srt"
+                val (name, _) = resolveDisplayNameAndSize(uri)
                 homeSubLabel.text = "External Sub: $name"
             }
         }
@@ -320,25 +357,12 @@ class MainActivity : AppCompatActivity() {
         })
 
         homeScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f; setPadding(0, dp(4), 0, dp(2)) }
-        homeScaleSeek = createTintedSeekBar(35, 10, "#38BDF8") { p ->
-            val pct = 60 + p
-            renderer.screenScale = pct / 100f
-            homeScaleLabel.text = "JioDive Safe Screen Size: $pct%"
-        }
+        homeScaleSeek = createTintedSeekBar(35, 10, "#38BDF8") { p -> updateScalePct(60 + p) }
         homeIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f; setPadding(0, dp(8), 0, dp(2)) }
-        homeIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p ->
-            renderer.inwardShiftNorm = p / 1212f
-            homeIpdLabel.text = "Eye Inward IPD Shift: +$p px"
-        }
+        homeIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p -> updateIpdPx(p) }
         homeWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 11f; setPadding(0, dp(8), 0, dp(2)) }
-        homeWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p ->
-            renderer.barrelStrength = p / 100f
-            homeWarpLabel.text = "YouTube VR Barrel Warp: $p%"
-        }
-        homeZoomBtn = createGlassButton("Framing: Fit Full") {
-            renderer.cinemaZoom = !renderer.cinemaZoom
-            homeZoomBtn.text = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
-        }
+        homeWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p -> updateWarpPct(p) }
+        homeZoomBtn = createGlassButton("Framing: Fit Full") { toggleFraming() }
 
         card2.addView(homeScaleLabel)
         card2.addView(homeScaleSeek)
@@ -353,7 +377,7 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(14)
         })
 
-        // Step 3: Start Live VR Playback
+        // Step 3: Start Live VR Playback & Export SBS Movie
         startVrBtn = createGlassButton("▶  Start Live VR Playback (SBS)", primary = true) {
             currentVideoUri?.let { enterVrPlayer(it, currentSubUri) }
         }.apply {
@@ -362,6 +386,43 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(startVrBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
             topMargin = dp(18)
+        })
+
+        exportVrBtn = createGlassButton("⬇  Export SBS Movie to Phone (.mp4)", active = true) {
+            currentVideoUri?.let { startSbsExport(it) }
+        }.apply {
+            isEnabled = false
+            alpha = 0.45f
+        }
+        col.addView(exportVrBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply {
+            topMargin = dp(10)
+        })
+
+        exportCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#CC111622", "#4438BDF8", radiusDp = 14)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            visibility = View.GONE
+        }
+        exportStatusText = TextView(this).apply {
+            text = "Preparing SBS export..."
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        exportProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+        }
+        cancelExportBtn = createGlassButton("Cancel Export") { cancelSbsExport() }
+        exportCard.addView(exportStatusText)
+        exportCard.addView(exportProgressBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(10)
+        })
+        exportCard.addView(cancelExportBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
+        col.addView(exportCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
         })
 
         scroll.addView(col)
@@ -426,13 +487,63 @@ class MainActivity : AppCompatActivity() {
         }
         audioBtn = createGlassButton("Audio") { cycleAudioTrack() }
         subsBtn = createGlassButton("Subs: ON") { toggleSubtitles() }
+        lensTuneBtn = createGlassButton("🎛 Lens Tune", active = true) { toggleLensTunePanel() }
         topBar.addView(exitBtn, LinearLayout.LayoutParams(dp(68), dp(32)))
         topBar.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(statsText)
-        topBar.addView(audioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(8) })
+        topBar.addView(lensTuneBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(8) })
+        topBar.addView(audioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
         topBar.addView(subsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
         hudRoot.addView(topBar)
-        hudRoot.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+
+        // Live Lens Calibration Panel (toggled via Lens Tune while watching VR)
+        lensTunePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#E6101622", "#6638BDF8", radiusDp = 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+            setOnClickListener { /* absorb taps */ }
+        }
+        val tuneHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tuneTitle = TextView(this).apply {
+            text = "LIVE LENS CALIBRATION (Adjusts Instantly)"
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val p1Live = createGlassButton("Pixel 9a", active = true) { applyPixel9aFirstPreset() }
+        val p2Live = createGlassButton("Far-Lens") { applyFarLensPreset() }
+        val doneTune = createGlassButton("Done") { toggleLensTunePanel(force = false) }
+        tuneHeader.addView(tuneTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        tuneHeader.addView(p1Live, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(6) })
+        tuneHeader.addView(p2Live, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(6) })
+        tuneHeader.addView(doneTune, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)))
+        lensTunePanel.addView(tuneHeader)
+
+        liveScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 10f; setPadding(0, dp(6), 0, dp(1)) }
+        liveScaleSeek = createTintedSeekBar(35, 10, "#38BDF8") { p -> updateScalePct(60 + p) }
+        liveIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 10f; setPadding(0, dp(4), 0, dp(1)) }
+        liveIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p -> updateIpdPx(p) }
+        liveWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 10f; setPadding(0, dp(4), 0, dp(1)) }
+        liveWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p -> updateWarpPct(p) }
+        liveZoomBtn = createGlassButton("Framing: Fit Full") { toggleFraming() }
+
+        lensTunePanel.addView(liveScaleLabel)
+        lensTunePanel.addView(liveScaleSeek)
+        lensTunePanel.addView(liveIpdLabel)
+        lensTunePanel.addView(liveIpdSeek)
+        lensTunePanel.addView(liveWarpLabel)
+        lensTunePanel.addView(liveWarpSeek)
+        lensTunePanel.addView(liveZoomBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30)).apply {
+            topMargin = dp(6)
+        })
+
+        val midWrapper = FrameLayout(this)
+        midWrapper.addView(lensTunePanel, FrameLayout.LayoutParams(dp(440), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        hudRoot.addView(midWrapper, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -574,6 +685,7 @@ class MainActivity : AppCompatActivity() {
     private fun exitVrPlayer() {
         isInVrPlayer = false
         pendingPlayAfterSurface = false
+        toggleLensTunePanel(force = false)
         player?.pause()
         glView.onPause()
         handler.removeCallbacks(autoHideHud)
@@ -756,41 +868,236 @@ class MainActivity : AppCompatActivity() {
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
-        titleText.text = videoUri.lastPathSegment?.substringAfterLast('/') ?: "Movie"
+        titleText.text = currentVideoName
         p.setMediaItem(builder.build())
         p.prepare()
         p.playWhenReady = true
         playPauseBtn.text = "Pause"
     }
 
+    private fun toggleLensTunePanel(force: Boolean? = null) {
+        lensTuneVisible = force ?: !lensTuneVisible
+        lensTunePanel.visibility = if (lensTuneVisible) View.VISIBLE else View.GONE
+        handler.removeCallbacks(autoHideHud)
+        if (!lensTuneVisible && isInVrPlayer && player?.isPlaying == true) {
+            handler.postDelayed(autoHideHud, 3500)
+        }
+    }
+
+    private fun updateScalePct(pct: Int) {
+        val clamped = pct.coerceIn(60, 95)
+        renderer.screenScale = clamped / 100f
+        val txt = "JioDive Safe Screen Size: $clamped%"
+        homeScaleLabel.text = txt
+        liveScaleLabel.text = txt
+        if (homeScaleSeek.progress != clamped - 60) homeScaleSeek.progress = clamped - 60
+        if (liveScaleSeek.progress != clamped - 60) liveScaleSeek.progress = clamped - 60
+        glView.requestRender()
+    }
+
+    private fun updateIpdPx(px: Int) {
+        val clamped = px.coerceIn(0, 180)
+        renderer.inwardShiftNorm = clamped / 1212f
+        val txt = "Eye Inward IPD Shift: +$clamped px"
+        homeIpdLabel.text = txt
+        liveIpdLabel.text = txt
+        if (homeIpdSeek.progress != clamped) homeIpdSeek.progress = clamped
+        if (liveIpdSeek.progress != clamped) liveIpdSeek.progress = clamped
+        glView.requestRender()
+    }
+
+    private fun updateWarpPct(pct: Int) {
+        val clamped = pct.coerceIn(0, 25)
+        renderer.barrelStrength = clamped / 100f
+        val txt = "YouTube VR Barrel Warp: $clamped%"
+        homeWarpLabel.text = txt
+        liveWarpLabel.text = txt
+        if (homeWarpSeek.progress != clamped) homeWarpSeek.progress = clamped
+        if (liveWarpSeek.progress != clamped) liveWarpSeek.progress = clamped
+        glView.requestRender()
+    }
+
+    private fun toggleFraming() {
+        renderer.cinemaZoom = !renderer.cinemaZoom
+        val txt = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
+        homeZoomBtn.text = txt
+        liveZoomBtn.text = txt
+        glView.requestRender()
+    }
+
     private fun applyPixel9aFirstPreset() {
         renderer.cinemaZoom = false
-        renderer.screenScale = 0.70f
-        renderer.inwardShiftNorm = 90f / 1212f
-        renderer.barrelStrength = 0.14f
-        homeScaleSeek.progress = 10
-        homeIpdSeek.progress = 90
-        homeWarpSeek.progress = 14
-        homeScaleLabel.text = "JioDive Safe Screen Size: 70%"
-        homeIpdLabel.text = "Eye Inward IPD Shift: +90 px"
-        homeWarpLabel.text = "YouTube VR Barrel Warp: 14%"
         homeZoomBtn.text = "Framing: Fit Full"
-        glView.requestRender()
+        liveZoomBtn.text = "Framing: Fit Full"
+        updateScalePct(70)
+        updateIpdPx(90)
+        updateWarpPct(14)
     }
 
     private fun applyFarLensPreset() {
         renderer.cinemaZoom = false
-        renderer.screenScale = 0.82f
-        renderer.inwardShiftNorm = 130f / 1920f
-        renderer.barrelStrength = 0.06f
-        homeScaleSeek.progress = 22
-        homeIpdSeek.progress = 82
-        homeWarpSeek.progress = 6
-        homeScaleLabel.text = "JioDive Safe Screen Size: 82%"
-        homeIpdLabel.text = "Eye Inward IPD Shift: +82 px"
-        homeWarpLabel.text = "YouTube VR Barrel Warp: 6%"
         homeZoomBtn.text = "Framing: Fit Full"
-        glView.requestRender()
+        liveZoomBtn.text = "Framing: Fit Full"
+        updateScalePct(82)
+        renderer.inwardShiftNorm = 130f / 1920f
+        val ipdTxt = "Eye Inward IPD Shift: +82 px"
+        homeIpdLabel.text = ipdTxt
+        liveIpdLabel.text = ipdTxt
+        homeIpdSeek.progress = 82
+        liveIpdSeek.progress = 82
+        updateWarpPct(6)
+    }
+
+    private fun resolveDisplayNameAndSize(uri: Uri): Pair<String, String> {
+        var name: String? = null
+        var sizeBytes = -1L
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) name = c.getString(nameIdx)
+                    if (sizeIdx >= 0) sizeBytes = c.getLong(sizeIdx)
+                }
+            }
+        } catch (_: Exception) {}
+        val cleanName = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "Selected Movie"
+        val sizeStr = if (sizeBytes > 0L) {
+            val mb = sizeBytes / (1024.0 * 1024.0)
+            if (mb >= 1024.0) String.format("%.2f GB", mb / 1024.0) else String.format("%.0f MB", mb)
+        } else ""
+        return Pair(cleanName, sizeStr)
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun startSbsExport(videoUri: Uri) {
+        if (isExporting) return
+        isExporting = true
+        exportVrBtn.isEnabled = false
+        exportVrBtn.alpha = 0.45f
+        exportCard.visibility = View.VISIBLE
+        exportProgressBar.progress = 0
+        exportStatusText.setTextColor(Color.parseColor("#E2E8F0"))
+        exportStatusText.text = "Exporting SBS (2424×1080)... 0%"
+        cancelExportBtn.visibility = View.VISIBLE
+
+        val tempOut = File(cacheDir, "jiodive_export_temp.mp4")
+        if (tempOut.exists()) tempOut.delete()
+
+        val sbsEffect = SbsExportEffect(
+            screenScale = renderer.screenScale,
+            inwardShiftNorm = renderer.inwardShiftNorm,
+            barrelStrength = renderer.barrelStrength,
+            cinemaZoom = renderer.cinemaZoom
+        )
+        val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(videoUri))
+            .setEffects(Effects(emptyList(), listOf(sbsEffect)))
+            .build()
+
+        val baseName = currentVideoName.substringBeforeLast('.').ifBlank { "JioDive_Movie" }
+        val outFileName = "${baseName}_JioDive_SBS.mp4"
+
+        val progressHolder = ProgressHolder()
+        lateinit var pollRunnable: Runnable
+
+        val transformer = Transformer.Builder(this)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    handler.removeCallbacks(pollRunnable)
+                    thread {
+                        val savedDesc = saveExportedVideoToMovies(tempOut, outFileName)
+                        tempOut.delete()
+                        runOnUiThread {
+                            isExporting = false
+                            activeTransformer = null
+                            exportVrBtn.isEnabled = true
+                            exportVrBtn.alpha = 1.0f
+                            exportProgressBar.progress = 100
+                            cancelExportBtn.visibility = View.GONE
+                            if (savedDesc != null) {
+                                exportStatusText.setTextColor(Color.parseColor("#34D399"))
+                                exportStatusText.text = "✓ Exported: $savedDesc"
+                            } else {
+                                exportStatusText.setTextColor(Color.parseColor("#F87171"))
+                                exportStatusText.text = "Export finished, but failed to save to Movies."
+                            }
+                        }
+                    }
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    handler.removeCallbacks(pollRunnable)
+                    tempOut.delete()
+                    runOnUiThread {
+                        isExporting = false
+                        activeTransformer = null
+                        exportVrBtn.isEnabled = true
+                        exportVrBtn.alpha = 1.0f
+                        cancelExportBtn.visibility = View.GONE
+                        exportStatusText.setTextColor(Color.parseColor("#F87171"))
+                        exportStatusText.text = "Export failed: ${exportException.errorCodeName}"
+                    }
+                }
+            })
+            .build()
+
+        pollRunnable = object : Runnable {
+            override fun run() {
+                if (!isExporting) return
+                val state = transformer.getProgress(progressHolder)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    val pct = progressHolder.progress.coerceIn(0, 100)
+                    exportProgressBar.progress = pct
+                    exportStatusText.text = "Exporting SBS (2424×1080)... $pct%"
+                }
+                handler.postDelayed(this, 300)
+            }
+        }
+
+        activeTransformer = transformer
+        transformer.start(editedMediaItem, tempOut.absolutePath)
+        handler.postDelayed(pollRunnable, 300)
+    }
+
+    private fun cancelSbsExport() {
+        activeTransformer?.cancel()
+        activeTransformer = null
+        isExporting = false
+        exportVrBtn.isEnabled = currentVideoUri != null
+        exportVrBtn.alpha = if (currentVideoUri != null) 1.0f else 0.45f
+        exportCard.visibility = View.GONE
+        File(cacheDir, "jiodive_export_temp.mp4").delete()
+    }
+
+    private fun saveExportedVideoToMovies(srcFile: File, displayName: String): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/JioDive VR")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    srcFile.inputStream().use { inp -> inp.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                "Movies/JioDive VR/$displayName"
+            } else {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "JioDive VR")
+                dir.mkdirs()
+                val dst = File(dir, displayName)
+                srcFile.copyTo(dst, overwrite = true)
+                dst.absolutePath
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun cycleAudioTrack() {
@@ -908,6 +1215,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         handler.removeCallbacks(timeUpdater)
         handler.removeCallbacks(autoHideHud)
+        activeTransformer?.cancel()
         player?.release()
         renderer.release()
     }

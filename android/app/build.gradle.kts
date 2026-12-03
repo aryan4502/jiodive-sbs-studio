@@ -11,8 +11,8 @@ android {
         applicationId = "com.jiodive.sbsplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.4"
+        versionCode = 5
+        versionName = "1.2.0"
     }
 
     buildTypes {
@@ -36,4 +36,6 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+    implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
 }
