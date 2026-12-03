@@ -35,6 +35,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -53,7 +54,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val APP_VERSION = "v1.1.3"
+        private const val APP_VERSION = "v1.1.4"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
     }
 
@@ -105,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private var hudVisible: Boolean = true
     private var isSeeking: Boolean = false
     private var isInVrPlayer: Boolean = false
+    private var pendingPlayAfterSurface: Boolean = false
 
     private var pendingApkUrl: String? = null
     private var pendingApkSize: Long = 0L
@@ -555,16 +557,25 @@ class MainActivity : AppCompatActivity() {
         hideSystemBars()
         homeScreen.visibility = View.GONE
         playerContainer.visibility = View.VISIBLE
+        glView.onResume()
         hudVisible = true
         hudRoot.visibility = View.VISIBLE
-        loadMedia(videoUri, subUri)
+        if (player != null) {
+            pendingPlayAfterSurface = false
+            loadMedia(videoUri, subUri)
+        } else {
+            pendingPlayAfterSurface = true
+            titleText.text = "Initializing GPU surface..."
+        }
         handler.removeCallbacks(autoHideHud)
         handler.postDelayed(autoHideHud, 3500)
     }
 
     private fun exitVrPlayer() {
         isInVrPlayer = false
+        pendingPlayAfterSurface = false
         player?.pause()
+        glView.onPause()
         handler.removeCallbacks(autoHideHud)
         playerContainer.visibility = View.GONE
         homeScreen.visibility = View.VISIBLE
@@ -722,8 +733,17 @@ class MainActivity : AppCompatActivity() {
                         audioTrackCount = audioGroups.size
                         audioBtn.text = if (audioTrackCount > 1) "Audio #${audioTrackIndex + 1}" else "Audio"
                     }
+                    override fun onPlayerError(error: PlaybackException) {
+                        titleText.text = "Playback error: ${error.errorCodeName}"
+                        hudVisible = true
+                        hudRoot.visibility = View.VISIBLE
+                    }
                 })
             }
+        if (pendingPlayAfterSurface) {
+            pendingPlayAfterSurface = false
+            currentVideoUri?.let { loadMedia(it, currentSubUri) }
+        }
     }
 
     private fun loadMedia(videoUri: Uri, subUri: Uri?) {
