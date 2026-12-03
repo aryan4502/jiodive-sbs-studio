@@ -1,26 +1,21 @@
-# JioDive SBS Studio (Pixel 9a Edition)
+# JioDive SBS Studio (Windows & Android)
 
 > [!IMPORTANT]
-> ### ⬇️ 1-Click Windows Download (Latest Release)
+> ### ⬇️ 1-Click Downloads (Latest Release)
 >
-> | Package | Description | Direct 1-Click Download |
-> |---|---|---|
-> | **Windows Installer (Recommended)** | Installs **JioDive SBS Studio** with Desktop & Start Menu VR icons | [**Download `JioDive_SBS_Studio_Setup.exe`**](https://github.com/aryan4502/jiodive-sbs-studio/releases/latest/download/JioDive_SBS_Studio_Setup.exe) |
-> | **Portable Executable** | Standalone single-file launcher (no install needed) | [**Download `JioDive_SBS_Studio.exe`**](https://github.com/aryan4502/jiodive-sbs-studio/releases/latest/download/JioDive_SBS_Studio.exe) |
+> | Platform | Package | Description | Direct 1-Click Download |
+> |---|---|---|---|
+> | **Android (Phone)** | **Live VR Player (`.apk`)** | Instant **60 FPS Live SBS** playback on Pixel 9a (Zero Export!) | [**Download `JioDive_VR_Player.apk`**](https://github.com/aryan4502/jiodive-sbs-studio/releases/latest/download/JioDive_VR_Player.apk) |
+> | **Windows** | **Installer (Recommended)** | Installs **JioDive SBS Studio** with Desktop & Start Menu VR icons | [**Download `JioDive_SBS_Studio_Setup.exe`**](https://github.com/aryan4502/jiodive-sbs-studio/releases/latest/download/JioDive_SBS_Studio_Setup.exe) |
+> | **Windows** | **Portable Executable** | Standalone single-file launcher (no install needed) | [**Download `JioDive_SBS_Studio.exe`**](https://github.com/aryan4502/jiodive-sbs-studio/releases/latest/download/JioDive_SBS_Studio.exe) |
 >
 > *All releases & changelogs: [GitHub Releases](https://github.com/aryan4502/jiodive-sbs-studio/releases)*
 
-Native Windows desktop application built with **Rust + Slint** for converting movies into Side-by-Side (SBS) VR format calibrated for **Google Pixel 9a** and the **JioDive VR** headset.
+## Android Live VR Player (`android/`)
+Built with **Kotlin + Jetpack Media3 ExoPlayer + OpenGL ES 3.0 GLSL Shaders** for **zero-export, 60 FPS live Side-by-Side playback** directly on your phone:
+- **`Pixel 9a First Preset`** (`70%` scale, `+90 px` inward IPD, `14%` YouTube VR barrel warp) & **`Far-Lens HD Preset`** (`82%` scale, `+82 px`, `6%` warp).
+- Live **Optics Sliders** (adjust Screen Size, IPD Shift, Barrel Warp while watching in real time).
+- Supports `.mp4`, `.mkv`, and extensionless video files, dual-audio track switching, and dual-eye mirrored embedded/`.srt` subtitles.
 
-## Features
-- **Pixel 9a First Preset (Immutable Built-in)**: `Pixel 9a (2424×1080)`, `Fit Full`, `70%` Safe Screen Size, `+90 px` Eye Inward Shift (63mm IPD), `14%` YouTube VR Barrel Warp.
-- **GPU Hardware Acceleration**: Auto-detects NVIDIA NVENC (`h264_nvenc`), AMD AMF, Intel QSV, or `libx264` CPU fallback with `-hwaccel auto`.
-- **Real-Scale JioDive VR Simulator**: Live Pixel 9a (`154.7 × 73.3 mm`) + JioDive IPD/Focus scroll wheel preview.
-- **Live Audio & Subtitle Preview**: Real-time `rodio` stereo preview audio, dual-audio track switcher, and embedded / `.srt` subtitle burn-in.
-- **VLC-Ready Full-Movie & 30s Test Export**: Exports `.mp4` (`yuv420p`, `aac` stereo, `+faststart`) with live FPS/speed/size telemetry and supports extensionless/large video files.
-- **In-App OTA Updates**: Check and install future updates directly from **Settings → Check for Updates**.
-
-## Build from Source
-```powershell
-cargo build --release
-```
+## Windows Desktop Studio (`src/`, `ui/`)
+Native **Rust + Slint** desktop studio with RTX NVENC GPU acceleration, Multi-Movie Batch Queue, True Pause/Resume, Restart Checkpoint Resume, and In-App OTA Updates.
