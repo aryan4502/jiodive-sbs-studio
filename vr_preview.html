@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JioDive SBS Split View + Gaze VR Controls — Preview</title>
+  <style>
+    :root {
+      --bg: #05070b;
+      --panel: rgba(14, 20, 32, 0.92);
+      --border: rgba(56, 189, 248, 0.28);
+      --accent: #38bdf8;
+      --amber: #f59e0b;
+      --emerald: #34d399;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { background: var(--bg); color: var(--text); height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
+      z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .badge {
+      background: #0c1829; border: 1px solid var(--accent); color: var(--accent);
+      font-weight: 700; font-size: 12px; padding: 5px 8px; border-radius: 8px;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; }
+    .brand p { font-size: 11px; color: #7dd3fc; }
+
+    .top-actions { display: flex; gap: 8px; align-items: center; }
+    button, label.btn {
+      background: rgba(25, 31, 43, 0.9); color: var(--text); border: 1px solid rgba(255,255,255,0.16);
+      padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 6px;
+    }
+    button:hover, label.btn:hover { border-color: var(--accent); background: rgba(14, 58, 84, 0.75); }
+    button.primary { background: var(--accent); color: #05080f; border-color: #7dd3fc; }
+    button.primary:hover { background: #7dd3fc; }
+
+    .stage { position: relative; flex: 1; background: #000; overflow: hidden; }
+    canvas#glCanvas { width: 100%; height: 100%; display: block; }
+
+    /* Dual-Eye Mirrored VR HUD Overlay */
+    .vr-hud-layer {
+      position: absolute; inset: 0; pointer-events: none;
+      display: grid; grid-template-columns: 1fr 1fr;
+    }
+    .eye-hud {
+      position: relative; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .eye-divider {
+      position: absolute; top: 0; bottom: 0; left: 50%; width: 1px;
+      background: rgba(56, 189, 248, 0.22); pointer-events: none;
+    }
+
+    .vr-menu {
+      width: 310px;
+      background: rgba(10, 15, 25, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      border-radius: 14px;
+      padding: 10px;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.75);
+    }
+    .vr-menu.open { display: flex; }
+
+    .vr-menu-header {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10px; color: #7dd3fc; font-weight: 700; letter-spacing: 0.05em;
+      padding-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.1);
+    }
+    .vr-row { display: grid; gap: 5px; }
+    .cols-3 { grid-template-columns: 1fr 1fr 1fr; }
+    .cols-4 { grid-template-columns: 1fr 1fr 1fr 1fr; }
+    .cols-5 { grid-template-columns: 1fr 1fr 1fr 1fr 1fr; }
+
+    .vr-btn {
+      background: rgba(25, 34, 50, 0.92);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 7px;
+      padding: 7px 4px;
+      text-align: center;
+      font-size: 10px;
+      font-weight: 700;
+      color: #f1f5f9;
+      transition: transform 0.08s ease, border-color 0.08s ease, background 0.08s ease;
+    }
+    .vr-btn.hovered {
+      background: rgba(14, 116, 144, 0.95);
+      border-color: #38bdf8;
+      transform: scale(1.06);
+      color: #fff;
+    }
+    .vr-btn.close-btn.hovered {
+      background: rgba(185, 28, 28, 0.9);
+      border-color: #fca5a5;
+    }
+
+    .gaze-dot {
+      position: absolute;
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      border: 2px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.45);
+      box-shadow: 0 0 10px #38bdf8;
+      transform: translate(-50%, -50%);
+      display: none;
+      z-index: 20;
+    }
+    .gaze-dot.visible { display: block; }
+
+    .status-pill {
+      position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+      background: rgba(10, 14, 22, 0.86); border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 999px; padding: 6px 16px; font-size: 11px; color: #cbd5e1;
+      display: flex; gap: 14px; pointer-events: none;
+    }
+    .status-pill strong { color: var(--emerald); }
+    #videoInput { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="badge">SBS</div>
+      <div>
+        <h1>JioDive Pure Split View + Gaze VR Menu</h1>
+        <p>Movie stays 100% locked in front of you • Press <b>JioDive Button</b> (or Space/Click) to open menu &amp; click with Gaze!</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <label class="btn" for="videoInput">🎬 Load Movie (.mp4)</label>
+      <input id="videoInput" type="file" accept="video/*" />
+      <button id="btnJioTrigger" class="primary">🔘 JioDive Headset Button (Open / Click)</button>
+    </div>
+  </header>
+
+  <div class="stage" id="stage">
+    <canvas id="glCanvas"></canvas>
+    <div class="eye-divider"></div>
+
+    <div class="vr-hud-layer">
+      <div class="eye-hud" id="leftEyeHud">
+        <div class="vr-menu" id="menuLeft"></div>
+        <div class="gaze-dot" id="dotLeft"></div>
+      </div>
+      <div class="eye-hud" id="rightEyeHud">
+        <div class="vr-menu" id="menuRight"></div>
+        <div class="gaze-dot" id="dotRight"></div>
+      </div>
+    </div>
+
+    <div class="status-pill">
+      <span>Size: <strong id="stSize">70%</strong></span>
+      <span>Pos: <strong id="stPos">0, 0</strong></span>
+      <span>Warp: <strong id="stWarp">14%</strong></span>
+      <span>Vol: <strong id="stVol">80%</strong></span>
+      <span>Bright: <strong id="stBright">90%</strong></span>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('glCanvas');
+    const gl = canvas.getContext('webgl2', { antialias: true });
+
+    let screenScale = 0.70;
+    let ipdShiftNorm = 90 / 1212;
+    let barrelStrength = 0.14;
+    let offsetX = 0.0, offsetY = 0.0;
+    let volumePct = 80;
+    let brightPct = 90;
+    let isPlaying = true;
+    let menuOpen = false;
+    let gazeX = 0.5, gazeY = 0.5; // normalized inside eye half [0..1]
+    let hoveredAction = null;
+
+    const MENU_ITEMS = [
+      { row: 'cols-3', items: [
+        { id: 'play', label: '⏯ Play/Pause' },
+        { id: 'back', label: '⏪ -10s' },
+        { id: 'fwd', label: '⏩ +10s' },
+      ]},
+      { row: 'cols-4', items: [
+        { id: 'size_dn', label: '🔍 Size -' },
+        { id: 'size_up', label: '🔍 Size +' },
+        { id: 'warp_dn', label: '🌀 Warp -' },
+        { id: 'warp_up', label: '🌀 Warp +' },
+      ]},
+      { row: 'cols-5', items: [
+        { id: 'move_l', label: '⬅ Left' },
+        { id: 'move_r', label: '➡ Right' },
+        { id: 'move_u', label: '⬆ Up' },
+        { id: 'move_d', label: '⬇ Down' },
+        { id: 'move_rst', label: '🎯 Center' },
+      ]},
+      { row: 'cols-4', items: [
+        { id: 'vol_dn', label: '🔉 Vol -' },
+        { id: 'vol_up', label: '🔊 Vol +' },
+        { id: 'br_dn', label: '🔅 Bright -' },
+        { id: 'br_up', label: '☀ Bright +' },
+      ]},
+      { row: 'cols-3', items: [
+        { id: 'preset1', label: 'Pixel 9a' },
+        { id: 'preset2', label: 'Far-Lens' },
+        { id: 'close', label: '✖ Close', cls: 'close-btn' },
+      ]}
+    ];
+
+    function buildMenuDom(container) {
+      container.innerHTML = `<div class="vr-menu-header"><span>JIODIVE VR CONTROLS</span><span class="menu-val">Size 70%</span></div>`;
+      MENU_ITEMS.forEach(group => {
+        const row = document.createElement('div');
+        row.className = `vr-row ${group.row}`;
+        group.items.forEach(it => {
+          const b = document.createElement('div');
+          b.className = `vr-btn ${it.cls || ''}`;
+          b.dataset.id = it.id;
+          b.textContent = it.label;
+          row.appendChild(b);
+        });
+        container.appendChild(row);
+      });
+    }
+    const menuLeft = document.getElementById('menuLeft');
+    const menuRight = document.getElementById('menuRight');
+    buildMenuDom(menuLeft);
+    buildMenuDom(menuRight);
+
+    // Demo movie canvas
+    const demoCanvas = document.createElement('canvas');
+    demoCanvas.width = 960; demoCanvas.height = 540;
+    const dctx = demoCanvas.getContext('2d');
+    let userVideo = null, usingUserVideo = false;
+
+    function drawDemo(t) {
+      const w = demoCanvas.width, h = demoCanvas.height;
+      const g = dctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, '#0c1829'); g.addColorStop(0.5, '#1e1b4b'); g.addColorStop(1, '#082f49');
+      dctx.fillStyle = g; dctx.fillRect(0, 0, w, h);
+      const cx = w * 0.5 + Math.sin(t * 0.8) * 180;
+      const cy = h * 0.45 + Math.cos(t * 0.6) * 45;
+      const orb = dctx.createRadialGradient(cx, cy, 10, cx, cy, 120);
+      orb.addColorStop(0, '#fef08a'); orb.addColorStop(0.4, '#38bdf8'); orb.addColorStop(1, 'transparent');
+      dctx.fillStyle = orb; dctx.beginPath(); dctx.arc(cx, cy, 120, 0, Math.PI * 2); dctx.fill();
+      dctx.fillStyle = '#f8fafc'; dctx.font = 'bold 40px Segoe UI, sans-serif'; dctx.textAlign = 'center';
+      dctx.fillText(isPlaying ? 'PURE SBS SPLIT VIEW' : 'PAUSED', w/2, h*0.52);
+      dctx.fillStyle = '#7dd3fc'; dctx.font = '20px Segoe UI, sans-serif';
+      dctx.fillText('Head movement will NEVER tilt this screen • Press JioDive Button for VR Menu', w/2, h*0.62);
+    }
+
+    // WebGL Direct SBS Shader (matches Android VrSbsRenderer)
+    function compile(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+    const prog = (() => {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, `#version 300 es
+        layout(location=0) in vec2 aPos; layout(location=1) in vec2 aUv; out vec2 vUv;
+        void main(){ gl_Position=vec4(aPos,0.0,1.0); vUv=aUv; }`));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float; in vec2 vUv; out vec4 fragColor;
+        uniform sampler2D uTex;
+        uniform float uScale, uShift, uBarrel, uOffX, uOffY, uVideoAspect, uEyeAspect, uBright;
+        void main(){
+          vec2 p = (vUv - vec2(0.5 + uShift + uOffX, 0.5 + uOffY)) * 2.0;
+          if(uBarrel > 0.001){ float r2=dot(p,p); p *= (1.0 + uBarrel*r2 + (uBarrel*0.25)*r2*r2); }
+          vec2 q = p / max(0.35, uScale);
+          float ratio = uVideoAspect / max(0.2, uEyeAspect);
+          if(ratio > 1.0) q.y *= ratio; else q.x /= ratio;
+          vec2 uv = q * 0.5 + 0.5;
+          if(uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0){ fragColor=vec4(0.0,0.0,0.0,1.0); return; }
+          vec4 col = texture(uTex, vec2(uv.x, 1.0 - uv.y));
+          fragColor = vec4(col.rgb * uBright, 1.0);
+        }`));
+      gl.linkProgram(p); return p;
+    })();
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,0,0, 1,-1,1,0, -1,1,0,1, 1,1,1,1]), gl.STATIC_DRAW);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    function render(ms) {
+      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+        canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (usingUserVideo && userVideo.readyState >= 2) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, userVideo);
+      } else {
+        drawDemo(ms * 0.001);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, demoCanvas);
+      }
+
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+
+      const halfW = Math.floor(canvas.width / 2);
+      const eyeAspect = halfW / Math.max(1, canvas.height);
+      const vidAspect = (usingUserVideo && userVideo.videoWidth) ? (userVideo.videoWidth / userVideo.videoHeight) : 16/9;
+
+      gl.uniform1f(gl.getUniformLocation(prog, 'uScale'), screenScale);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uBarrel'), barrelStrength);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uOffX'), offsetX);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uOffY'), offsetY);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uVideoAspect'), vidAspect);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uEyeAspect'), eyeAspect);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uBright'), 0.25 + (brightPct / 100) * 0.75);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+
+      // Left Eye
+      gl.viewport(0, 0, halfW, canvas.height);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uShift'), ipdShiftNorm);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      // Right Eye
+      gl.viewport(halfW, 0, canvas.width - halfW, canvas.height);
+      gl.uniform1f(gl.getUniformLocation(prog, 'uShift'), -ipdShiftNorm);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);
+
+    // Gaze & JioDive Button Interaction
+    const stage = document.getElementById('stage');
+    const dotLeft = document.getElementById('dotLeft');
+    const dotRight = document.getElementById('dotRight');
+    const leftEyeHud = document.getElementById('leftEyeHud');
+
+    function updateGazeFromClient(clientX, clientY) {
+      if (!menuOpen) return;
+      const r = stage.getBoundingClientRect();
+      const half = r.width / 2;
+      const localX = (clientX - r.left) % half;
+      const localY = clientY - r.top;
+      const px = Math.max(0, Math.min(half, localX));
+      const py = Math.max(0, Math.min(r.height, localY));
+      dotLeft.style.left = px + 'px'; dotLeft.style.top = py + 'px';
+      dotRight.style.left = px + 'px'; dotRight.style.top = py + 'px';
+
+      // Hit test against menuLeft buttons
+      hoveredAction = null;
+      const absX = r.left + px;
+      const absY = r.top + py;
+      const btnsL = menuLeft.querySelectorAll('.vr-btn');
+      const btnsR = menuRight.querySelectorAll('.vr-btn');
+      btnsL.forEach((b, idx) => {
+        const br = b.getBoundingClientRect();
+        const hit = absX >= br.left && absX <= br.right && absY >= br.top && absY <= br.bottom;
+        b.classList.toggle('hovered', hit);
+        btnsR[idx].classList.toggle('hovered', hit);
+        if (hit) hoveredAction = b.dataset.id;
+      });
+    }
+
+    stage.addEventListener('mousemove', e => updateGazeFromClient(e.clientX, e.clientY));
+
+    function updateStatus() {
+      document.getElementById('stSize').textContent = Math.round(screenScale * 100) + '%';
+      document.getElementById('stPos').textContent = `${Math.round(offsetX * 100)}, ${Math.round(offsetY * 100)}`;
+      document.getElementById('stWarp').textContent = Math.round(barrelStrength * 100) + '%';
+      document.getElementById('stVol').textContent = volumePct + '%';
+      document.getElementById('stBright').textContent = brightPct + '%';
+      document.querySelectorAll('.menu-val').forEach(el => {
+        el.textContent = `Size ${Math.round(screenScale * 100)}% • Vol ${volumePct}%`;
+      });
+    }
+
+    function triggerAction(id) {
+      if (!id) return;
+      if (id === 'play') { isPlaying = !isPlaying; if (usingUserVideo) isPlaying ? userVideo.play() : userVideo.pause(); }
+      else if (id === 'back' && usingUserVideo) userVideo.currentTime = Math.max(0, userVideo.currentTime - 10);
+      else if (id === 'fwd' && usingUserVideo) userVideo.currentTime += 10;
+      else if (id === 'size_dn') screenScale = Math.max(0.55, screenScale - 0.03);
+      else if (id === 'size_up') screenScale = Math.min(0.95, screenScale + 0.03);
+      else if (id === 'warp_dn') barrelStrength = Math.max(0, barrelStrength - 0.02);
+      else if (id === 'warp_up') barrelStrength = Math.min(0.25, barrelStrength + 0.02);
+      else if (id === 'move_l') offsetX = Math.max(-0.15, offsetX - 0.02);
+      else if (id === 'move_r') offsetX = Math.min(0.15, offsetX + 0.02);
+      else if (id === 'move_u') offsetY = Math.min(0.15, offsetY + 0.02);
+      else if (id === 'move_d') offsetY = Math.max(-0.15, offsetY - 0.02);
+      else if (id === 'move_rst') { offsetX = 0; offsetY = 0; }
+      else if (id === 'vol_dn') { volumePct = Math.max(0, volumePct - 10); if (usingUserVideo) userVideo.volume = volumePct / 100; }
+      else if (id === 'vol_up') { volumePct = Math.min(100, volumePct + 10); if (usingUserVideo) userVideo.volume = volumePct / 100; }
+      else if (id === 'br_dn') brightPct = Math.max(20, brightPct - 10);
+      else if (id === 'br_up') brightPct = Math.min(100, brightPct + 10);
+      else if (id === 'preset1') { screenScale = 0.70; ipdShiftNorm = 90/1212; barrelStrength = 0.14; }
+      else if (id === 'preset2') { screenScale = 0.82; ipdShiftNorm = 130/1920; barrelStrength = 0.06; }
+      else if (id === 'close') { toggleMenu(false); }
+      updateStatus();
+    }
+
+    function toggleMenu(force) {
+      menuOpen = (typeof force === 'boolean') ? force : !menuOpen;
+      menuLeft.classList.toggle('open', menuOpen);
+      menuRight.classList.toggle('open', menuOpen);
+      dotLeft.classList.toggle('visible', menuOpen);
+      dotRight.classList.toggle('visible', menuOpen);
+    }
+
+    function handleJioDiveClick() {
+      if (!menuOpen) {
+        toggleMenu(true);
+      } else if (hoveredAction) {
+        triggerAction(hoveredAction);
+      } else {
+        toggleMenu(false);
+      }
+    }
+
+    document.getElementById('btnJioTrigger').onclick = handleJioDiveClick;
+    stage.addEventListener('click', handleJioDiveClick);
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Space') { e.preventDefault(); handleJioDiveClick(); }
+    });
+
+    document.getElementById('videoInput').addEventListener('change', e => {
+      const file = e.target.files[0]; if (!file) return;
+      if (!userVideo) { userVideo = document.createElement('video'); userVideo.loop = true; userVideo.playsInline = true; }
+      userVideo.src = URL.createObjectURL(file); userVideo.play(); usingUserVideo = true; isPlaying = true;
+    });
+  </script>
+</body>
+</html>

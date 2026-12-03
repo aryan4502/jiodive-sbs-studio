@@ -13,6 +13,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -66,12 +67,14 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     companion object {
-        private const val APP_VERSION = "v1.3.0"
+        private const val APP_VERSION = "v1.4.0"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
     }
 
@@ -103,30 +106,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var homeIpdSeek: SeekBar
     private lateinit var homeWarpSeek: SeekBar
     private lateinit var homeZoomBtn: Button
-    private val envButtons = mutableMapOf<VrEnvironment, Button>()
-    private val followButtons = mutableMapOf<ScreenFollowMode, Button>()
 
-    // Sensor head-tracking
+    // Sensor head-tracking (ONLY for Gaze Cursor when VR Menu is open)
     private lateinit var sensorManager: SensorManager
     private var rotSensor: Sensor? = null
     private val rawRotMatrix = FloatArray(16)
     private val remappedRotMatrix = FloatArray(16)
+    private var gazeAnchorSet = false
+    private var gazeAnchorYaw = 0f
+    private var gazeAnchorPitch = 0f
 
-    // Player HUD views
+    // Dual-Eye Mirrored VR Gaze Menu
+    private lateinit var vrGazeLayer: LinearLayout
+    private lateinit var leftEyeHud: FrameLayout
+    private lateinit var rightEyeHud: FrameLayout
+    private lateinit var menuLeft: LinearLayout
+    private lateinit var menuRight: LinearLayout
+    private lateinit var menuStatusLeft: TextView
+    private lateinit var menuStatusRight: TextView
+    private lateinit var dotLeft: View
+    private lateinit var dotRight: View
+    private val gazeButtonsLeft = LinkedHashMap<String, Button>()
+    private val gazeButtonsRight = LinkedHashMap<String, Button>()
+    private var vrMenuOpen = false
+    private var hoveredGazeId: String? = null
+    private var vrBrightness = 0.90f
+
+    // Player HUD views (kept minimal for stats/time/seek compatibility)
     private lateinit var titleText: TextView
     private lateinit var statsText: TextView
-    private lateinit var recenterBtn: Button
-    private lateinit var lensTuneBtn: Button
-    private lateinit var lensTunePanel: LinearLayout
-    private lateinit var liveEnvBtn: Button
-    private lateinit var liveFollowBtn: Button
-    private lateinit var liveScaleLabel: TextView
-    private lateinit var liveIpdLabel: TextView
-    private lateinit var liveWarpLabel: TextView
-    private lateinit var liveScaleSeek: SeekBar
-    private lateinit var liveIpdSeek: SeekBar
-    private lateinit var liveWarpSeek: SeekBar
-    private lateinit var liveZoomBtn: Button
     private lateinit var playPauseBtn: Button
     private lateinit var audioBtn: Button
     private lateinit var subsBtn: Button
@@ -148,8 +156,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var audioTrackIndex: Int = 0
     private var audioTrackCount: Int = 0
     private var subsEnabled: Boolean = true
-    private var hudVisible: Boolean = true
-    private var lensTuneVisible: Boolean = false
+    private var hudVisible: Boolean = false
     private var isSeeking: Boolean = false
     private var isInVrPlayer: Boolean = false
     private var pendingPlayAfterSurface: Boolean = false
@@ -159,7 +166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val handler = Handler(Looper.getMainLooper())
     private val autoHideHud = Runnable {
-        if (isInVrPlayer && player?.isPlaying == true && !lensTuneVisible) {
+        if (isInVrPlayer && player?.isPlaying == true && !vrMenuOpen) {
             hudVisible = false
             hudRoot.visibility = View.GONE
         }
@@ -203,6 +210,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 if (!isExporting) {
                     exportVrBtn.isEnabled = true
                     exportVrBtn.alpha = 1.0f
+                }
+                if (isInVrPlayer) {
+                    loadMedia(uri, currentSubUri)
                 }
             }
         }
@@ -395,57 +405,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             topMargin = dp(14)
         })
 
-        // Card 3: 3D Virtual Environment & Lie-Down Screen Follow
-        val card3 = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = glassBg("#CC111622", "#22FFFFFF", radiusDp = 16)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        card3.addView(sectionLabel("3. 3D VIRTUAL ENVIRONMENT & POSTURE"))
-
-        val envRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val envRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val bTheater = createGlassButton("🎬 IMAX Theater", active = true) { selectEnvironment(VrEnvironment.IMAX_THEATER) }
-        val bLounge = createGlassButton("🛋 Cozy Lounge") { selectEnvironment(VrEnvironment.COZY_LOUNGE) }
-        val bSpace = createGlassButton("🌌 Cosmic Space") { selectEnvironment(VrEnvironment.COSMIC_SPACE) }
-        val bBlack = createGlassButton("⬛ Pure Black") { selectEnvironment(VrEnvironment.PURE_BLACK) }
-        envButtons[VrEnvironment.IMAX_THEATER] = bTheater
-        envButtons[VrEnvironment.COZY_LOUNGE] = bLounge
-        envButtons[VrEnvironment.COSMIC_SPACE] = bSpace
-        envButtons[VrEnvironment.PURE_BLACK] = bBlack
-
-        envRow1.addView(bTheater, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
-        envRow1.addView(bLounge, LinearLayout.LayoutParams(0, dp(38), 1f))
-        envRow2.addView(bSpace, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
-        envRow2.addView(bBlack, LinearLayout.LayoutParams(0, dp(38), 1f))
-
-        card3.addView(envRow1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
-        })
-        card3.addView(envRow2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-            bottomMargin = dp(10)
-        })
-
-        card3.addView(sectionLabel("SCREEN FOLLOW (SITTING / LYING DOWN)"))
-        val followRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val fAuto = createGlassButton("🛏 Auto-Recline", active = true) { selectFollowMode(ScreenFollowMode.AUTO_RECLINE) }
-        val fFront = createGlassButton("🎯 Always Front") { selectFollowMode(ScreenFollowMode.LOCKED_FRONT) }
-        val fFixed = createGlassButton("🏛 Fixed Room") { selectFollowMode(ScreenFollowMode.FIXED_ROOM) }
-        followButtons[ScreenFollowMode.AUTO_RECLINE] = fAuto
-        followButtons[ScreenFollowMode.LOCKED_FRONT] = fFront
-        followButtons[ScreenFollowMode.FIXED_ROOM] = fFixed
-
-        followRow.addView(fAuto, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
-        followRow.addView(fFront, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
-        followRow.addView(fFixed, LinearLayout.LayoutParams(0, dp(36), 1f))
-        card3.addView(followRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-        })
-        col.addView(card3, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(14)
-        })
-
         // Step 3: Start Live VR Playback & Export SBS Movie
         startVrBtn = createGlassButton("▶  Start Live VR Playback (SBS)", primary = true) {
             currentVideoUri?.let { enterVrPlayer(it, currentSubUri) }
@@ -508,12 +467,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         )
         glView.setRenderer(renderer)
         glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        glView.setOnClickListener {
-            hudVisible = !hudVisible
-            hudRoot.visibility = if (hudVisible) View.VISIBLE else View.GONE
-            handler.removeCallbacks(autoHideHud)
-            if (hudVisible) handler.postDelayed(autoHideHud, 3500)
-        }
+        glView.setOnClickListener { handleJioDiveTap() }
         container.addView(glView, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
 
         // Mirrored Subtitles
@@ -528,161 +482,110 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         subRow.addView(subRightView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         container.addView(subRow, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
 
-        // Minimal Translucent HUD
-        hudRoot = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-        }
-        val topBar = LinearLayout(this).apply {
+        // Dual-Eye Mirrored VR Gaze Menu + Reticle (Controlled by Gyro + JioDive Button!)
+        vrGazeLayer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = glassBg("#CC111622", "#33FFFFFF")
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-        val exitBtn = createGlassButton("← Exit") { exitVrPlayer() }
-        titleText = TextView(this).apply {
-            text = "Live VR"
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            setPadding(dp(10), 0, dp(6), 0)
-        }
-        statsText = TextView(this).apply {
-            text = "RAM: --MB | 0fps | Offline"
-            setTextColor(Color.parseColor("#34D399"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.MONOSPACE
-        }
-        audioBtn = createGlassButton("Audio") { cycleAudioTrack() }
-        subsBtn = createGlassButton("Subs: ON") { toggleSubtitles() }
-        recenterBtn = createGlassButton("🎯 Recenter", active = true) { renderer.recenterView() }
-        lensTuneBtn = createGlassButton("🎛 Lens Tune", active = true) { toggleLensTunePanel() }
-        topBar.addView(exitBtn, LinearLayout.LayoutParams(dp(64), dp(32)))
-        topBar.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(statsText)
-        topBar.addView(recenterBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
-        topBar.addView(lensTuneBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
-        topBar.addView(audioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
-        topBar.addView(subsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
-        hudRoot.addView(topBar)
-
-        // Live Lens Calibration Panel (toggled via Lens Tune while watching VR)
-        lensTunePanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = glassBg("#E6101622", "#6638BDF8", radiusDp = 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
-            setOnClickListener { /* absorb taps */ }
         }
-        val tuneHeader = LinearLayout(this).apply {
+        leftEyeHud = FrameLayout(this)
+        rightEyeHud = FrameLayout(this)
+
+        menuLeft = buildGazeMenu(isLeft = true)
+        menuRight = buildGazeMenu(isLeft = false)
+        leftEyeHud.addView(menuLeft, FrameLayout.LayoutParams(dp(276), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        rightEyeHud.addView(menuRight, FrameLayout.LayoutParams(dp(276), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        dotLeft = createGazeDot()
+        dotRight = createGazeDot()
+        leftEyeHud.addView(dotLeft, FrameLayout.LayoutParams(dp(14), dp(14)))
+        rightEyeHud.addView(dotRight, FrameLayout.LayoutParams(dp(14), dp(14)))
+
+        vrGazeLayer.addView(leftEyeHud, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        vrGazeLayer.addView(rightEyeHud, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        container.addView(vrGazeLayer, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+
+        // Hidden minimal status holders for compatibility
+        hudRoot = LinearLayout(this).apply { visibility = View.GONE }
+        titleText = TextView(this)
+        statsText = TextView(this)
+        playPauseBtn = Button(this)
+        audioBtn = Button(this)
+        subsBtn = Button(this)
+        seekBar = SeekBar(this)
+        timeText = TextView(this)
+
+        return container
+    }
+
+    private fun createGazeDot(): View = View(this).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#8838BDF8"))
+            setStroke(dp(2), Color.parseColor("#7DD3FC"))
+        }
+    }
+
+    private fun buildGazeMenu(isLeft: Boolean): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#EB0A101B", "#AA38BDF8", radiusDp = 12)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
         }
-        val tuneTitle = TextView(this).apply {
-            text = "LIVE LENS CALIBRATION (Adjusts Instantly)"
+        val hTitle = TextView(this).apply {
+            text = "JIODIVE VR"
             setTextColor(Color.parseColor("#7DD3FC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.DEFAULT_BOLD
         }
-        val p1Live = createGlassButton("Pixel 9a", active = true) { applyPixel9aFirstPreset() }
-        val p2Live = createGlassButton("Far-Lens") { applyFarLensPreset() }
-        val doneTune = createGlassButton("Done") { toggleLensTunePanel(force = false) }
-        tuneHeader.addView(tuneTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        tuneHeader.addView(p1Live, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(6) })
-        tuneHeader.addView(p2Live, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(6) })
-        tuneHeader.addView(doneTune, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28)))
-        lensTunePanel.addView(tuneHeader)
-
-        liveScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 10f; setPadding(0, dp(6), 0, dp(1)) }
-        liveScaleSeek = createTintedSeekBar(35, 10, "#38BDF8") { p -> updateScalePct(60 + p) }
-        liveIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 10f; setPadding(0, dp(4), 0, dp(1)) }
-        liveIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p -> updateIpdPx(p) }
-        liveWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 10f; setPadding(0, dp(4), 0, dp(1)) }
-        liveWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p -> updateWarpPct(p) }
-        val liveModeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        liveEnvBtn = createGlassButton("Env: IMAX Theater", active = true) { cycleEnvironmentLive() }
-        liveFollowBtn = createGlassButton("Mode: Auto-Recline", active = true) { cycleFollowModeLive() }
-        liveModeRow.addView(liveEnvBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(6) })
-        liveModeRow.addView(liveFollowBtn, LinearLayout.LayoutParams(0, dp(30), 1f))
-
-        liveZoomBtn = createGlassButton("Framing: Fit Full") { toggleFraming() }
-
-        lensTunePanel.addView(liveModeRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6)
-        })
-        lensTunePanel.addView(liveScaleLabel)
-        lensTunePanel.addView(liveScaleSeek)
-        lensTunePanel.addView(liveIpdLabel)
-        lensTunePanel.addView(liveIpdSeek)
-        lensTunePanel.addView(liveWarpLabel)
-        lensTunePanel.addView(liveWarpSeek)
-        lensTunePanel.addView(liveZoomBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30)).apply {
-            topMargin = dp(6)
-        })
-
-        val midWrapper = FrameLayout(this)
-        midWrapper.addView(lensTunePanel, FrameLayout.LayoutParams(dp(440), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        hudRoot.addView(midWrapper, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = glassBg("#CC111622", "#33FFFFFF")
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+        val statusTv = TextView(this).apply {
+            text = "Size 70% • Bright 90%"
+            setTextColor(Color.parseColor("#34D399"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
         }
-        playPauseBtn = createGlassButton("Pause", active = true) {
-            player?.let { p ->
-                if (p.isPlaying) {
-                    p.pause()
-                    playPauseBtn.text = "Play"
-                } else {
-                    p.play()
-                    playPauseBtn.text = "Pause"
+        if (isLeft) menuStatusLeft = statusTv else menuStatusRight = statusTv
+        header.addView(hTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(statusTv)
+        box.addView(header)
+
+        val rows = listOf(
+            listOf("play" to "⏯ Play/Pause", "back" to "⏪ -10s", "fwd" to "⏩ +10s"),
+            listOf("size_dn" to "🔍 Size -", "size_up" to "🔍 Size +", "warp_dn" to "🌀 Warp -", "warp_up" to "🌀 Warp +"),
+            listOf("move_l" to "⬅ L", "move_r" to "➡ R", "move_u" to "⬆ U", "move_d" to "⬇ D", "move_rst" to "🎯 Ctr"),
+            listOf("vol_dn" to "🔉 Vol -", "vol_up" to "🔊 Vol +", "br_dn" to "🔅 Br -", "br_up" to "☀ Br +"),
+            listOf("load" to "🎬 Movie", "preset1" to "P9a", "preset2" to "Far", "exit" to "← Exit", "close" to "✖ Close")
+        )
+
+        val map = if (isLeft) gazeButtonsLeft else gazeButtonsRight
+        rows.forEach { items ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            items.forEachIndexed { idx, (id, label) ->
+                val btn = Button(this).apply {
+                    text = label
+                    isAllCaps = false
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#F1F5F9"))
+                    background = glassBg("#D9192232", "#44FFFFFF", radiusDp = 7)
+                    setPadding(dp(2), 0, dp(2), 0)
+                    minimumHeight = 0
+                    minHeight = 0
+                    setOnClickListener { triggerGazeAction(id) }
                 }
+                map[id] = btn
+                row.addView(btn, LinearLayout.LayoutParams(0, dp(28), 1f).apply {
+                    if (idx < items.size - 1) marginEnd = dp(4)
+                })
             }
-        }
-        val backBtn = createGlassButton("-10s") {
-            player?.let { p -> p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L)) }
-        }
-        val fwdBtn = createGlassButton("+10s") {
-            player?.let { p -> p.seekTo((p.currentPosition + 10_000L).coerceAtMost(p.duration.coerceAtLeast(0L))) }
-        }
-        seekBar = SeekBar(this).apply {
-            max = 1000
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        val dur = player?.duration?.coerceAtLeast(1L) ?: 1L
-                        timeText.text = "${fmtTime((dur * progress) / 1000L)} / ${fmtTime(dur)}"
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    isSeeking = false
-                    val dur = player?.duration?.coerceAtLeast(1L) ?: 1L
-                    player?.seekTo((dur * (sb?.progress ?: 0)) / 1000L)
-                }
+            box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
             })
         }
-        timeText = TextView(this).apply {
-            text = "00:00:00 / 00:00:00"
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.MONOSPACE
-        }
-        bottomBar.addView(playPauseBtn, LinearLayout.LayoutParams(dp(68), dp(32)))
-        bottomBar.addView(backBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginStart = dp(6) })
-        bottomBar.addView(fwdBtn, LinearLayout.LayoutParams(dp(50), dp(32)).apply { marginStart = dp(6) })
-        bottomBar.addView(seekBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = dp(8)
-            marginEnd = dp(8)
-        })
-        bottomBar.addView(timeText)
-        hudRoot.addView(bottomBar)
-
-        container.addView(hudRoot, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        return container
+        return box
     }
 
     private fun buildSettingsOverlay(): FrameLayout {
@@ -750,9 +653,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         playerContainer.visibility = View.VISIBLE
         glView.onResume()
         rotSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        renderer.recenterView()
-        hudVisible = true
-        hudRoot.visibility = View.VISIBLE
+        setVrMenuOpen(false)
         if (player != null) {
             pendingPlayAfterSurface = false
             loadMedia(videoUri, subUri)
@@ -760,14 +661,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             pendingPlayAfterSurface = true
             titleText.text = "Initializing GPU surface..."
         }
-        handler.removeCallbacks(autoHideHud)
-        handler.postDelayed(autoHideHud, 3500)
     }
 
     private fun exitVrPlayer() {
         isInVrPlayer = false
         pendingPlayAfterSurface = false
-        toggleLensTunePanel(force = false)
+        setVrMenuOpen(false)
         sensorManager.unregisterListener(this)
         player?.pause()
         glView.onPause()
@@ -778,49 +677,119 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         showSystemBars()
     }
 
-    private fun selectEnvironment(env: VrEnvironment) {
-        renderer.environment = env
-        envButtons.forEach { (key, btn) ->
-            val active = key == env
-            btn.background = if (active) glassBg("#CC0E3A54", "#AA38BDF8") else glassBg("#B8191F2B", "#33FFFFFF")
+    private fun handleJioDiveTap() {
+        if (!vrMenuOpen) {
+            setVrMenuOpen(true)
+        } else {
+            val target = hoveredGazeId
+            if (target != null) triggerGazeAction(target) else setVrMenuOpen(false)
         }
-        liveEnvBtn.text = "Env: ${env.label}"
-        glView.requestRender()
     }
 
-    private fun selectFollowMode(mode: ScreenFollowMode) {
-        renderer.followMode = mode
-        followButtons.forEach { (key, btn) ->
-            val active = key == mode
-            btn.background = if (active) glassBg("#CC0E3A54", "#AA38BDF8") else glassBg("#B8191F2B", "#33FFFFFF")
+    private fun setVrMenuOpen(open: Boolean) {
+        vrMenuOpen = open
+        vrGazeLayer.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) {
+            gazeAnchorSet = false
+            hoveredGazeId = null
+            updateMenuStatus()
         }
-        liveFollowBtn.text = "Mode: ${mode.label}"
-        renderer.recenterView()
     }
 
-    private fun cycleEnvironmentLive() {
-        val all = VrEnvironment.values()
-        val next = all[(all.indexOf(renderer.environment) + 1) % all.size]
-        selectEnvironment(next)
+    private fun updateMenuStatus() {
+        val pct = (renderer.screenScale * 100).roundToInt()
+        val br = (vrBrightness * 100).roundToInt()
+        val txt = "Size $pct% • Bright $br%"
+        menuStatusLeft.text = txt
+        menuStatusRight.text = txt
     }
 
-    private fun cycleFollowModeLive() {
-        val all = ScreenFollowMode.values()
-        val next = all[(all.indexOf(renderer.followMode) + 1) % all.size]
-        selectFollowMode(next)
+    private fun triggerGazeAction(id: String) {
+        when (id) {
+            "play" -> player?.let { p -> if (p.isPlaying) p.pause() else p.play() }
+            "back" -> player?.let { p -> p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L)) }
+            "fwd" -> player?.let { p -> p.seekTo((p.currentPosition + 10_000L).coerceAtMost(p.duration.coerceAtLeast(0L))) }
+            "size_dn" -> updateScalePct((renderer.screenScale * 100).roundToInt() - 3)
+            "size_up" -> updateScalePct((renderer.screenScale * 100).roundToInt() + 3)
+            "warp_dn" -> updateWarpPct((renderer.barrelStrength * 100).roundToInt() - 2)
+            "warp_up" -> updateWarpPct((renderer.barrelStrength * 100).roundToInt() + 2)
+            "move_l" -> { renderer.offsetXNorm = (renderer.offsetXNorm - 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
+            "move_r" -> { renderer.offsetXNorm = (renderer.offsetXNorm + 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
+            "move_u" -> { renderer.offsetYNorm = (renderer.offsetYNorm + 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
+            "move_d" -> { renderer.offsetYNorm = (renderer.offsetYNorm - 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
+            "move_rst" -> { renderer.offsetXNorm = 0f; renderer.offsetYNorm = 0f; glView.requestRender() }
+            "vol_dn" -> (getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+            "vol_up" -> (getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+            "br_dn" -> {
+                vrBrightness = (vrBrightness - 0.12f).coerceIn(0.15f, 1.0f)
+                window.attributes = window.attributes.apply { screenBrightness = vrBrightness }
+            }
+            "br_up" -> {
+                vrBrightness = (vrBrightness + 0.12f).coerceIn(0.15f, 1.0f)
+                window.attributes = window.attributes.apply { screenBrightness = vrBrightness }
+            }
+            "load" -> {
+                setVrMenuOpen(false)
+                pickMovieLauncher.launch(arrayOf("*/*"))
+            }
+            "preset1" -> applyPixel9aFirstPreset()
+            "preset2" -> applyFarLensPreset()
+            "exit" -> exitVrPlayer()
+            "close" -> setVrMenuOpen(false)
+        }
+        updateMenuStatus()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (!isInVrPlayer || event == null) return
+        if (!isInVrPlayer || !vrMenuOpen || event == null) return
         if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rawRotMatrix, event.values)
-            SensorManager.remapCoordinateSystem(
-                rawRotMatrix,
-                SensorManager.AXIS_Y,
-                SensorManager.AXIS_MINUS_X,
-                remappedRotMatrix
-            )
-            renderer.updateHeadRotationMatrix(remappedRotMatrix)
+            SensorManager.remapCoordinateSystem(rawRotMatrix, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, remappedRotMatrix)
+            val fwdX = -remappedRotMatrix[8]
+            val fwdY = -remappedRotMatrix[9]
+            val fwdZ = -remappedRotMatrix[10]
+            val yaw = Math.toDegrees(atan2(-fwdX.toDouble(), -fwdZ.toDouble())).toFloat()
+            val pitch = Math.toDegrees(asin(fwdY.coerceIn(-0.99f, 0.99f).toDouble())).toFloat()
+
+            if (!gazeAnchorSet) {
+                gazeAnchorYaw = yaw
+                gazeAnchorPitch = pitch
+                gazeAnchorSet = true
+            }
+            var dYaw = (yaw - gazeAnchorYaw) % 360f
+            if (dYaw > 180f) dYaw -= 360f
+            if (dYaw < -180f) dYaw += 360f
+            val dPitch = pitch - gazeAnchorPitch
+
+            val eyeW = leftEyeHud.width.coerceAtLeast(1)
+            val eyeH = leftEyeHud.height.coerceAtLeast(1)
+            // Note: turning head right decreases yaw -> negate dYaw so cursor moves right
+            val nx = ((-dYaw / 18f).coerceIn(-1f, 1f) * 0.5f + 0.5f) * eyeW
+            val ny = ((-dPitch / 15f).coerceIn(-1f, 1f) * 0.5f + 0.5f) * eyeH
+
+            dotLeft.x = nx - dotLeft.width / 2f
+            dotLeft.y = ny - dotLeft.height / 2f
+            dotRight.x = nx - dotRight.width / 2f
+            dotRight.y = ny - dotRight.height / 2f
+
+            val rect = android.graphics.Rect()
+            var hitId: String? = null
+            val px = nx.toInt()
+            val py = ny.toInt()
+            gazeButtonsLeft.forEach { (id, btnL) ->
+                btnL.getHitRect(rect)
+                // Offset rect by menuLeft's position inside leftEyeHud
+                rect.offset(menuLeft.left, menuLeft.top)
+                // Row offset inside menuLeft
+                val parentRow = btnL.parent as? View
+                if (parentRow != null) rect.offset(parentRow.left, parentRow.top)
+                val hit = rect.contains(px, py)
+                if (hit) hitId = id
+                val bg = if (hit) glassBg("#EE0E7490", "#FF38BDF8", radiusDp = 7) else glassBg("#D9192232", "#44FFFFFF", radiusDp = 7)
+                btnL.background = bg
+                gazeButtonsRight[id]?.background = bg
+            }
+            hoveredGazeId = hitId
         }
     }
 
@@ -1006,60 +975,39 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         playPauseBtn.text = "Pause"
     }
 
-    private fun toggleLensTunePanel(force: Boolean? = null) {
-        lensTuneVisible = force ?: !lensTuneVisible
-        lensTunePanel.visibility = if (lensTuneVisible) View.VISIBLE else View.GONE
-        handler.removeCallbacks(autoHideHud)
-        if (!lensTuneVisible && isInVrPlayer && player?.isPlaying == true) {
-            handler.postDelayed(autoHideHud, 3500)
-        }
-    }
-
     private fun updateScalePct(pct: Int) {
         val clamped = pct.coerceIn(60, 95)
         renderer.screenScale = clamped / 100f
-        val txt = "JioDive Safe Screen Size: $clamped%"
-        homeScaleLabel.text = txt
-        liveScaleLabel.text = txt
+        homeScaleLabel.text = "JioDive Safe Screen Size: $clamped%"
         if (homeScaleSeek.progress != clamped - 60) homeScaleSeek.progress = clamped - 60
-        if (liveScaleSeek.progress != clamped - 60) liveScaleSeek.progress = clamped - 60
         glView.requestRender()
     }
 
     private fun updateIpdPx(px: Int) {
         val clamped = px.coerceIn(0, 180)
         renderer.inwardShiftNorm = clamped / 1212f
-        val txt = "Eye Inward IPD Shift: +$clamped px"
-        homeIpdLabel.text = txt
-        liveIpdLabel.text = txt
+        homeIpdLabel.text = "Eye Inward IPD Shift: +$clamped px"
         if (homeIpdSeek.progress != clamped) homeIpdSeek.progress = clamped
-        if (liveIpdSeek.progress != clamped) liveIpdSeek.progress = clamped
         glView.requestRender()
     }
 
     private fun updateWarpPct(pct: Int) {
         val clamped = pct.coerceIn(0, 25)
         renderer.barrelStrength = clamped / 100f
-        val txt = "YouTube VR Barrel Warp: $clamped%"
-        homeWarpLabel.text = txt
-        liveWarpLabel.text = txt
+        homeWarpLabel.text = "YouTube VR Barrel Warp: $clamped%"
         if (homeWarpSeek.progress != clamped) homeWarpSeek.progress = clamped
-        if (liveWarpSeek.progress != clamped) liveWarpSeek.progress = clamped
         glView.requestRender()
     }
 
     private fun toggleFraming() {
         renderer.cinemaZoom = !renderer.cinemaZoom
-        val txt = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
-        homeZoomBtn.text = txt
-        liveZoomBtn.text = txt
+        homeZoomBtn.text = if (renderer.cinemaZoom) "Framing: Cinema Zoom" else "Framing: Fit Full"
         glView.requestRender()
     }
 
     private fun applyPixel9aFirstPreset() {
         renderer.cinemaZoom = false
         homeZoomBtn.text = "Framing: Fit Full"
-        liveZoomBtn.text = "Framing: Fit Full"
         updateScalePct(70)
         updateIpdPx(90)
         updateWarpPct(14)
@@ -1068,14 +1016,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun applyFarLensPreset() {
         renderer.cinemaZoom = false
         homeZoomBtn.text = "Framing: Fit Full"
-        liveZoomBtn.text = "Framing: Fit Full"
         updateScalePct(82)
         renderer.inwardShiftNorm = 130f / 1920f
-        val ipdTxt = "Eye Inward IPD Shift: +82 px"
-        homeIpdLabel.text = ipdTxt
-        liveIpdLabel.text = ipdTxt
+        homeIpdLabel.text = "Eye Inward IPD Shift: +82 px"
         homeIpdSeek.progress = 82
-        liveIpdSeek.progress = 82
         updateWarpPct(6)
     }
 
