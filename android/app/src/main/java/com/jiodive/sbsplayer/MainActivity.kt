@@ -74,8 +74,9 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     companion object {
-        private const val APP_VERSION = "v1.4.0"
+        private const val APP_VERSION = "v1.5.0"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
+        private const val DWELL_MS = 2000L
     }
 
     private lateinit var homeScreen: ScrollView
@@ -115,6 +116,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var gazeAnchorSet = false
     private var gazeAnchorYaw = 0f
     private var gazeAnchorPitch = 0f
+    private var smoothYaw = 0f
+    private var smoothPitch = 0f
 
     // Dual-Eye Mirrored VR Gaze Menu
     private lateinit var vrGazeLayer: LinearLayout
@@ -124,12 +127,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var menuRight: LinearLayout
     private lateinit var menuStatusLeft: TextView
     private lateinit var menuStatusRight: TextView
+    private lateinit var dwellBarLeft: ProgressBar
+    private lateinit var dwellBarRight: ProgressBar
     private lateinit var dotLeft: View
     private lateinit var dotRight: View
     private val gazeButtonsLeft = LinkedHashMap<String, Button>()
     private val gazeButtonsRight = LinkedHashMap<String, Button>()
     private var vrMenuOpen = false
     private var hoveredGazeId: String? = null
+    private var dwellTargetId: String? = null
+    private var dwellStartMs: Long = 0L
     private var vrBrightness = 0.90f
 
     // Player HUD views (kept minimal for stats/time/seek compatibility)
@@ -492,8 +499,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         menuLeft = buildGazeMenu(isLeft = true)
         menuRight = buildGazeMenu(isLeft = false)
-        leftEyeHud.addView(menuLeft, FrameLayout.LayoutParams(dp(276), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        rightEyeHud.addView(menuRight, FrameLayout.LayoutParams(dp(276), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val topLp = FrameLayout.LayoutParams(dp(328), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(16)
+        }
+        leftEyeHud.addView(menuLeft, topLp)
+        rightEyeHud.addView(menuRight, FrameLayout.LayoutParams(dp(328), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(16)
+        })
 
         dotLeft = createGazeDot()
         dotRight = createGazeDot()
@@ -528,8 +540,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildGazeMenu(isLeft: Boolean): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassBg("#EB0A101B", "#AA38BDF8", radiusDp = 12)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = glassBg("#E00A101B", "#AA38BDF8", radiusDp = 12)
+            setPadding(dp(12), dp(8), dp(12), dp(10))
         }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -537,13 +549,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setPadding(0, 0, 0, dp(4))
         }
         val hTitle = TextView(this).apply {
-            text = "JIODIVE VR"
+            text = "VR CONTROLS (Hold 2s or Tap)"
             setTextColor(Color.parseColor("#7DD3FC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.DEFAULT_BOLD
         }
         val statusTv = TextView(this).apply {
-            text = "Size 70% • Bright 90%"
+            text = "Zoom 70% • Bright 90%"
             setTextColor(Color.parseColor("#34D399"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
         }
@@ -552,12 +564,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         header.addView(statusTv)
         box.addView(header)
 
+        val dBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+        }
+        if (isLeft) dwellBarLeft = dBar else dwellBarRight = dBar
+        box.addView(dBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4)).apply {
+            bottomMargin = dp(6)
+        })
+
         val rows = listOf(
-            listOf("play" to "⏯ Play/Pause", "back" to "⏪ -10s", "fwd" to "⏩ +10s"),
-            listOf("size_dn" to "🔍 Size -", "size_up" to "🔍 Size +", "warp_dn" to "🌀 Warp -", "warp_up" to "🌀 Warp +"),
-            listOf("move_l" to "⬅ L", "move_r" to "➡ R", "move_u" to "⬆ U", "move_d" to "⬇ D", "move_rst" to "🎯 Ctr"),
-            listOf("vol_dn" to "🔉 Vol -", "vol_up" to "🔊 Vol +", "br_dn" to "🔅 Br -", "br_up" to "☀ Br +"),
-            listOf("load" to "🎬 Movie", "preset1" to "P9a", "preset2" to "Far", "exit" to "← Exit", "close" to "✖ Close")
+            listOf("vol_up" to "🔊 Vol +", "vol_dn" to "🔉 Vol -", "br_up" to "☀ Bright +", "br_dn" to "🔅 Bright -"),
+            listOf("size_up" to "🔍 Zoom +", "size_dn" to "🔍 Zoom -", "move_l" to "⬅ Lens L", "move_r" to "➡ Lens R", "close" to "✖ Close")
         )
 
         val map = if (isLeft) gazeButtonsLeft else gazeButtonsRight
@@ -567,22 +586,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val btn = Button(this).apply {
                     text = label
                     isAllCaps = false
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.parseColor("#F1F5F9"))
-                    background = glassBg("#D9192232", "#44FFFFFF", radiusDp = 7)
-                    setPadding(dp(2), 0, dp(2), 0)
+                    background = glassBg("#D9192232", "#44FFFFFF", radiusDp = 8)
+                    setPadding(dp(4), 0, dp(4), 0)
                     minimumHeight = 0
                     minHeight = 0
                     setOnClickListener { triggerGazeAction(id) }
                 }
                 map[id] = btn
-                row.addView(btn, LinearLayout.LayoutParams(0, dp(28), 1f).apply {
-                    if (idx < items.size - 1) marginEnd = dp(4)
+                row.addView(btn, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (idx < items.size - 1) marginEnd = dp(6)
                 })
             }
             box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
+                topMargin = dp(6)
             })
         }
         return box
@@ -691,7 +710,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         vrGazeLayer.visibility = if (open) View.VISIBLE else View.GONE
         if (open) {
             gazeAnchorSet = false
+            smoothYaw = 0f
+            smoothPitch = 0f
             hoveredGazeId = null
+            dwellTargetId = null
+            dwellStartMs = 0L
+            dwellBarLeft.progress = 0
+            dwellBarRight.progress = 0
             updateMenuStatus()
         }
     }
@@ -699,25 +724,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updateMenuStatus() {
         val pct = (renderer.screenScale * 100).roundToInt()
         val br = (vrBrightness * 100).roundToInt()
-        val txt = "Size $pct% • Bright $br%"
+        val txt = "Zoom $pct% • Bright $br%"
         menuStatusLeft.text = txt
         menuStatusRight.text = txt
     }
 
     private fun triggerGazeAction(id: String) {
         when (id) {
-            "play" -> player?.let { p -> if (p.isPlaying) p.pause() else p.play() }
-            "back" -> player?.let { p -> p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L)) }
-            "fwd" -> player?.let { p -> p.seekTo((p.currentPosition + 10_000L).coerceAtMost(p.duration.coerceAtLeast(0L))) }
-            "size_dn" -> updateScalePct((renderer.screenScale * 100).roundToInt() - 3)
-            "size_up" -> updateScalePct((renderer.screenScale * 100).roundToInt() + 3)
-            "warp_dn" -> updateWarpPct((renderer.barrelStrength * 100).roundToInt() - 2)
-            "warp_up" -> updateWarpPct((renderer.barrelStrength * 100).roundToInt() + 2)
+            "size_dn" -> updateScalePct((renderer.screenScale * 100).roundToInt() - 4)
+            "size_up" -> updateScalePct((renderer.screenScale * 100).roundToInt() + 4)
             "move_l" -> { renderer.offsetXNorm = (renderer.offsetXNorm - 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
             "move_r" -> { renderer.offsetXNorm = (renderer.offsetXNorm + 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
-            "move_u" -> { renderer.offsetYNorm = (renderer.offsetYNorm + 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
-            "move_d" -> { renderer.offsetYNorm = (renderer.offsetYNorm - 0.015f).coerceIn(-0.15f, 0.15f); glView.requestRender() }
-            "move_rst" -> { renderer.offsetXNorm = 0f; renderer.offsetYNorm = 0f; glView.requestRender() }
             "vol_dn" -> (getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
             "vol_up" -> (getSystemService(Context.AUDIO_SERVICE) as AudioManager).adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
             "br_dn" -> {
@@ -728,13 +745,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 vrBrightness = (vrBrightness + 0.12f).coerceIn(0.15f, 1.0f)
                 window.attributes = window.attributes.apply { screenBrightness = vrBrightness }
             }
-            "load" -> {
-                setVrMenuOpen(false)
-                pickMovieLauncher.launch(arrayOf("*/*"))
-            }
-            "preset1" -> applyPixel9aFirstPreset()
-            "preset2" -> applyFarLensPreset()
-            "exit" -> exitVrPlayer()
             "close" -> setVrMenuOpen(false)
         }
         updateMenuStatus()
@@ -761,11 +771,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             if (dYaw < -180f) dYaw += 360f
             val dPitch = pitch - gazeAnchorPitch
 
+            // Smooth low-pass filter so cursor is rock-steady
+            smoothYaw += (dYaw - smoothYaw) * 0.16f
+            smoothPitch += (dPitch - smoothPitch) * 0.16f
+
             val eyeW = leftEyeHud.width.coerceAtLeast(1)
-            val eyeH = leftEyeHud.height.coerceAtLeast(1)
-            // Note: turning head right decreases yaw -> negate dYaw so cursor moves right
-            val nx = ((-dYaw / 18f).coerceIn(-1f, 1f) * 0.5f + 0.5f) * eyeW
-            val ny = ((-dPitch / 15f).coerceIn(-1f, 1f) * 0.5f + 0.5f) * eyeH
+            val menuCenterY = (menuLeft.top + menuLeft.height / 2f).coerceAtLeast(dp(60).toFloat())
+            val nx = ((-smoothYaw / 14f).coerceIn(-1f, 1f) * (menuLeft.width * 0.55f)) + (eyeW * 0.5f)
+            val ny = ((-smoothPitch / 10f).coerceIn(-1f, 1f) * (menuLeft.height * 0.65f)) + menuCenterY
 
             dotLeft.x = nx - dotLeft.width / 2f
             dotLeft.y = ny - dotLeft.height / 2f
@@ -778,18 +791,43 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val py = ny.toInt()
             gazeButtonsLeft.forEach { (id, btnL) ->
                 btnL.getHitRect(rect)
-                // Offset rect by menuLeft's position inside leftEyeHud
                 rect.offset(menuLeft.left, menuLeft.top)
-                // Row offset inside menuLeft
                 val parentRow = btnL.parent as? View
                 if (parentRow != null) rect.offset(parentRow.left, parentRow.top)
                 val hit = rect.contains(px, py)
                 if (hit) hitId = id
-                val bg = if (hit) glassBg("#EE0E7490", "#FF38BDF8", radiusDp = 7) else glassBg("#D9192232", "#44FFFFFF", radiusDp = 7)
+                val bg = if (hit) glassBg("#EE0E7490", "#FF38BDF8", radiusDp = 8) else glassBg("#D9192232", "#44FFFFFF", radiusDp = 8)
                 btnL.background = bg
                 gazeButtonsRight[id]?.background = bg
             }
             hoveredGazeId = hitId
+
+            // 2.0-second Dwell-to-Click timer
+            val now = System.currentTimeMillis()
+            if (hitId != null) {
+                if (hitId != dwellTargetId) {
+                    dwellTargetId = hitId
+                    dwellStartMs = now
+                    dwellBarLeft.progress = 0
+                    dwellBarRight.progress = 0
+                } else {
+                    val elapsed = now - dwellStartMs
+                    val pct = ((elapsed * 100L) / DWELL_MS).toInt().coerceIn(0, 100)
+                    dwellBarLeft.progress = pct
+                    dwellBarRight.progress = pct
+                    if (elapsed >= DWELL_MS) {
+                        dwellStartMs = now
+                        dwellBarLeft.progress = 0
+                        dwellBarRight.progress = 0
+                        triggerGazeAction(hitId!!)
+                    }
+                }
+            } else {
+                dwellTargetId = null
+                dwellStartMs = 0L
+                dwellBarLeft.progress = 0
+                dwellBarRight.progress = 0
+            }
         }
     }
 
