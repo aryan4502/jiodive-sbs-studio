@@ -31,12 +31,14 @@ pub fn are_corners_clipped(
     screen_scale > 86.0
 }
 
-/// Returns (eye_w, eye_h) matching exact native phone OLED resolution for fast GPU export & 1:1 clarity.
+/// Returns (eye_w, eye_h) for the selected phone/preset.
+/// 0 = Pixel 9a (2424x1080), 1 = 1080p Phone, 2 = 2K QHD+, 3 = Pixel 9a Far-Lens HD (3840x1710)
 pub fn eye_dimensions_for_preset(preset: i32) -> (u32, u32) {
     match preset {
-        1 => (960, 1080),  // Standard 16:9 1080p phone -> 1920x1080
-        2 => (1280, 1440), // 2K QHD+ phone -> 2560x1440
-        _ => (1212, 1080), // Pixel 9a native 2424x1080 (exact 1:1 OLED pixels)
+        1 => (960, 1080),   // Standard 16:9 1080p phone -> 1920x1080
+        2 => (1280, 1440),  // 2K QHD+ phone -> 2560x1440
+        3 => (1920, 1710),  // Pixel 9a Far-Lens HD (3840x1710, zero pixelation)
+        _ => (1212, 1080),  // Pixel 9a First Preset (2424x1080)
     }
 }
 

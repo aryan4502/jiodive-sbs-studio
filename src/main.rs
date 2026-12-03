@@ -786,6 +786,25 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Far-Lens HD Preset (Zero Pixelation: 3840x1710, 82% scale, +130px, 6% mild warp)
+    {
+        let ui_weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_far_lens_preset_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            ui.set_device_preset(3);
+            ui.set_cinema_zoom(false);
+            ui.set_sim_ipd_mm(62.5);
+            ui.set_sim_lens_mm(48.0);
+            ui.set_eye_inward_px(130.0);
+            ui.set_barrel_strength(0.06);
+            ui.set_screen_scale(82.0);
+            ui.set_corners_clipped(false);
+            let ts = ui.get_current_time_secs() as f64;
+            trigger_preview(ui.as_weak(), state.clone(), ts);
+        });
+    }
+
     // Pixel 9a First Preset (Immutable Built-in Preset: Pixel 9a, Fit Full, 70%, +90 px, 14% warp)
     {
         let ui_weak = ui.as_weak();

@@ -255,7 +255,7 @@ export component AppWindow inherits Window {
 
     // Settings & OTA Updates (repo hidden internally)
     in-out property <bool> show-settings: false;
-    in property <string> app-version: "v1.0.2";
+    in property <string> app-version: "v1.1.1";
     in property <string> update-status-text: "Click 'Check for Updates' to check for new versions.";
     in property <string> update-version-size-str: "";
     in property <string> update-notes-str: "";
@@ -281,6 +281,7 @@ export component AppWindow inherits Window {
     callback cycle-audio-track();
     callback select-external-sub-clicked();
     callback reset-calibration-clicked();
+    callback far-lens-preset-clicked();
     callback auto-correct-clicked();
     callback match-wheels-clicked();
     callback settings-changed();
@@ -579,13 +580,25 @@ export component AppWindow inherits Window {
                     // 2. PRESETS, AUDIO & SUBTITLES
                     VerticalLayout {
                         spacing: 7px;
-                        SectionTitle { text: "2. SAVED PRESET, AUDIO & SUBS"; }
-                        VisionButton {
-                            height: 30px;
-                            label: "Pixel 9a First Preset (70% • +90px • 14%)";
-                            active: device-preset == 0 && !cinema-zoom && Math.round(screen-scale) == 70 && Math.round(eye-inward-px) == 90 && Math.round(barrel-strength * 100) == 14;
-                            enabled: !is-converting;
-                            clicked => { root.reset-calibration-clicked(); }
+                        SectionTitle { text: "2. SAVED PRESETS, AUDIO & SUBS"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VisionButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "Pixel 9a First Preset";
+                                active: device-preset == 0 && !cinema-zoom && Math.round(screen-scale) == 70 && Math.round(eye-inward-px) == 90 && Math.round(barrel-strength * 100) == 14;
+                                enabled: !is-converting;
+                                clicked => { root.reset-calibration-clicked(); }
+                            }
+                            VisionButton {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                label: "Far-Lens HD (Zero Pixel)";
+                                active: device-preset == 3;
+                                enabled: !is-converting;
+                                clicked => { root.far-lens-preset-clicked(); }
+                            }
                         }
                         if audio-track-count > 1: VisionButton {
                             height: 28px;

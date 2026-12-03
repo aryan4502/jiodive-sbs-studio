@@ -58,7 +58,8 @@ fn build_fast_playback_vf(opts: &ConvertOptions, sbs_mode: bool) -> (String, u32
     }
 
     let max_shift = ((eye_w.saturating_sub(inner_w)) / 2) as i32;
-    let shift = ((opts.eye_inward_px as f32 * 0.396).round() as i32).clamp(-max_shift, max_shift);
+    let shift_scale = if opts.device_preset == 3 { 0.25 } else { 0.396 };
+    let shift = ((opts.eye_inward_px as f32 * shift_scale).round() as i32).clamp(-max_shift, max_shift);
 
     if opts.barrel_strength > 0.002 {
         let k1 = -opts.barrel_strength.clamp(0.0, 0.25);
