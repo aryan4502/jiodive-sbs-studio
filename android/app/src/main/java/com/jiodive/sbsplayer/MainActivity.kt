@@ -9,6 +9,10 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
@@ -64,10 +68,10 @@ import java.net.URL
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SensorEventListener {
 
     companion object {
-        private const val APP_VERSION = "v1.2.0"
+        private const val APP_VERSION = "v1.3.0"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
     }
 
@@ -99,12 +103,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeIpdSeek: SeekBar
     private lateinit var homeWarpSeek: SeekBar
     private lateinit var homeZoomBtn: Button
+    private val envButtons = mutableMapOf<VrEnvironment, Button>()
+    private val followButtons = mutableMapOf<ScreenFollowMode, Button>()
+
+    // Sensor head-tracking
+    private lateinit var sensorManager: SensorManager
+    private var rotSensor: Sensor? = null
+    private val rawRotMatrix = FloatArray(16)
+    private val remappedRotMatrix = FloatArray(16)
 
     // Player HUD views
     private lateinit var titleText: TextView
     private lateinit var statsText: TextView
+    private lateinit var recenterBtn: Button
     private lateinit var lensTuneBtn: Button
     private lateinit var lensTunePanel: LinearLayout
+    private lateinit var liveEnvBtn: Button
+    private lateinit var liveFollowBtn: Button
     private lateinit var liveScaleLabel: TextView
     private lateinit var liveIpdLabel: TextView
     private lateinit var liveWarpLabel: TextView
@@ -207,6 +222,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        rotSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#06080E"))
@@ -377,6 +395,57 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(14)
         })
 
+        // Card 3: 3D Virtual Environment & Lie-Down Screen Follow
+        val card3 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassBg("#CC111622", "#22FFFFFF", radiusDp = 16)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        card3.addView(sectionLabel("3. 3D VIRTUAL ENVIRONMENT & POSTURE"))
+
+        val envRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val envRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bTheater = createGlassButton("🎬 IMAX Theater", active = true) { selectEnvironment(VrEnvironment.IMAX_THEATER) }
+        val bLounge = createGlassButton("🛋 Cozy Lounge") { selectEnvironment(VrEnvironment.COZY_LOUNGE) }
+        val bSpace = createGlassButton("🌌 Cosmic Space") { selectEnvironment(VrEnvironment.COSMIC_SPACE) }
+        val bBlack = createGlassButton("⬛ Pure Black") { selectEnvironment(VrEnvironment.PURE_BLACK) }
+        envButtons[VrEnvironment.IMAX_THEATER] = bTheater
+        envButtons[VrEnvironment.COZY_LOUNGE] = bLounge
+        envButtons[VrEnvironment.COSMIC_SPACE] = bSpace
+        envButtons[VrEnvironment.PURE_BLACK] = bBlack
+
+        envRow1.addView(bTheater, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
+        envRow1.addView(bLounge, LinearLayout.LayoutParams(0, dp(38), 1f))
+        envRow2.addView(bSpace, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) })
+        envRow2.addView(bBlack, LinearLayout.LayoutParams(0, dp(38), 1f))
+
+        card3.addView(envRow1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+        card3.addView(envRow2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(10)
+        })
+
+        card3.addView(sectionLabel("SCREEN FOLLOW (SITTING / LYING DOWN)"))
+        val followRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val fAuto = createGlassButton("🛏 Auto-Recline", active = true) { selectFollowMode(ScreenFollowMode.AUTO_RECLINE) }
+        val fFront = createGlassButton("🎯 Always Front") { selectFollowMode(ScreenFollowMode.LOCKED_FRONT) }
+        val fFixed = createGlassButton("🏛 Fixed Room") { selectFollowMode(ScreenFollowMode.FIXED_ROOM) }
+        followButtons[ScreenFollowMode.AUTO_RECLINE] = fAuto
+        followButtons[ScreenFollowMode.LOCKED_FRONT] = fFront
+        followButtons[ScreenFollowMode.FIXED_ROOM] = fFixed
+
+        followRow.addView(fAuto, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        followRow.addView(fFront, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        followRow.addView(fFixed, LinearLayout.LayoutParams(0, dp(36), 1f))
+        card3.addView(followRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        col.addView(card3, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(14)
+        })
+
         // Step 3: Start Live VR Playback & Export SBS Movie
         startVrBtn = createGlassButton("▶  Start Live VR Playback (SBS)", primary = true) {
             currentVideoUri?.let { enterVrPlayer(it, currentSubUri) }
@@ -487,11 +556,13 @@ class MainActivity : AppCompatActivity() {
         }
         audioBtn = createGlassButton("Audio") { cycleAudioTrack() }
         subsBtn = createGlassButton("Subs: ON") { toggleSubtitles() }
+        recenterBtn = createGlassButton("🎯 Recenter", active = true) { renderer.recenterView() }
         lensTuneBtn = createGlassButton("🎛 Lens Tune", active = true) { toggleLensTunePanel() }
-        topBar.addView(exitBtn, LinearLayout.LayoutParams(dp(68), dp(32)))
+        topBar.addView(exitBtn, LinearLayout.LayoutParams(dp(64), dp(32)))
         topBar.addView(titleText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(statsText)
-        topBar.addView(lensTuneBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(8) })
+        topBar.addView(recenterBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
+        topBar.addView(lensTuneBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
         topBar.addView(audioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
         topBar.addView(subsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(6) })
         hudRoot.addView(topBar)
@@ -529,8 +600,17 @@ class MainActivity : AppCompatActivity() {
         liveIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p -> updateIpdPx(p) }
         liveWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 10f; setPadding(0, dp(4), 0, dp(1)) }
         liveWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p -> updateWarpPct(p) }
+        val liveModeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        liveEnvBtn = createGlassButton("Env: IMAX Theater", active = true) { cycleEnvironmentLive() }
+        liveFollowBtn = createGlassButton("Mode: Auto-Recline", active = true) { cycleFollowModeLive() }
+        liveModeRow.addView(liveEnvBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(6) })
+        liveModeRow.addView(liveFollowBtn, LinearLayout.LayoutParams(0, dp(30), 1f))
+
         liveZoomBtn = createGlassButton("Framing: Fit Full") { toggleFraming() }
 
+        lensTunePanel.addView(liveModeRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
         lensTunePanel.addView(liveScaleLabel)
         lensTunePanel.addView(liveScaleSeek)
         lensTunePanel.addView(liveIpdLabel)
@@ -669,6 +749,8 @@ class MainActivity : AppCompatActivity() {
         homeScreen.visibility = View.GONE
         playerContainer.visibility = View.VISIBLE
         glView.onResume()
+        rotSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        renderer.recenterView()
         hudVisible = true
         hudRoot.visibility = View.VISIBLE
         if (player != null) {
@@ -686,6 +768,7 @@ class MainActivity : AppCompatActivity() {
         isInVrPlayer = false
         pendingPlayAfterSurface = false
         toggleLensTunePanel(force = false)
+        sensorManager.unregisterListener(this)
         player?.pause()
         glView.onPause()
         handler.removeCallbacks(autoHideHud)
@@ -694,6 +777,54 @@ class MainActivity : AppCompatActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         showSystemBars()
     }
+
+    private fun selectEnvironment(env: VrEnvironment) {
+        renderer.environment = env
+        envButtons.forEach { (key, btn) ->
+            val active = key == env
+            btn.background = if (active) glassBg("#CC0E3A54", "#AA38BDF8") else glassBg("#B8191F2B", "#33FFFFFF")
+        }
+        liveEnvBtn.text = "Env: ${env.label}"
+        glView.requestRender()
+    }
+
+    private fun selectFollowMode(mode: ScreenFollowMode) {
+        renderer.followMode = mode
+        followButtons.forEach { (key, btn) ->
+            val active = key == mode
+            btn.background = if (active) glassBg("#CC0E3A54", "#AA38BDF8") else glassBg("#B8191F2B", "#33FFFFFF")
+        }
+        liveFollowBtn.text = "Mode: ${mode.label}"
+        renderer.recenterView()
+    }
+
+    private fun cycleEnvironmentLive() {
+        val all = VrEnvironment.values()
+        val next = all[(all.indexOf(renderer.environment) + 1) % all.size]
+        selectEnvironment(next)
+    }
+
+    private fun cycleFollowModeLive() {
+        val all = ScreenFollowMode.values()
+        val next = all[(all.indexOf(renderer.followMode) + 1) % all.size]
+        selectFollowMode(next)
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (!isInVrPlayer || event == null) return
+        if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(rawRotMatrix, event.values)
+            SensorManager.remapCoordinateSystem(
+                rawRotMatrix,
+                SensorManager.AXIS_Y,
+                SensorManager.AXIS_MINUS_X,
+                remappedRotMatrix
+            )
+            renderer.updateHeadRotationMatrix(remappedRotMatrix)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     private fun checkOtaUpdate() {
         checkUpdateBtn.isEnabled = false
@@ -1211,8 +1342,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
+    override fun onPause() {
+        super.onPause()
+        sensorManager.unregisterListener(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isInVrPlayer) {
+            rotSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        sensorManager.unregisterListener(this)
         handler.removeCallbacks(timeUpdater)
         handler.removeCallbacks(autoHideHud)
         activeTransformer?.cancel()
