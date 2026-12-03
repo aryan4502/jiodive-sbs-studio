@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -27,6 +28,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -51,7 +53,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val APP_VERSION = "v1.1.2"
+        private const val APP_VERSION = "v1.1.3"
         private const val GITHUB_REPO = "aryan4502/jiodive-sbs-studio"
     }
 
@@ -203,24 +205,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildHomeScreen(): ScrollView {
-        val scroll = ScrollView(this)
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+        }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(24), dp(18), dp(24))
+            setPadding(dp(18), dp(14), dp(18), dp(28))
         }
 
-        // Top Header with Settings Icon
+        // Apply Android 15 safe-area insets so App Bar never overlaps status bar / camera cutout
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top + dp(8), bars.right, bars.bottom + dp(12))
+            insets
+        }
+
+        // Clean Top App Bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = glassBg("#D9141A26", "#22FFFFFF")
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = glassBg("#E6131A28", "#3338BDF8", radiusDp = 16)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val badge = TextView(this).apply {
+            text = "VR"
+            setTextColor(Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = glassBg("#FF0C1829", "#AA38BDF8", radiusDp = 10)
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+        }
         val appTitle = TextView(this).apply {
-            text = "JIODIVE VR PLAYER"
+            text = "JioDive VR Player"
             setTextColor(Color.parseColor("#F8FAFC"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.DEFAULT_BOLD
         }
         val appSub = TextView(this).apply {
@@ -233,6 +255,7 @@ class MainActivity : AppCompatActivity() {
         val settingsBtn = createGlassButton("⚙ Settings", active = true) {
             settingsOverlay.visibility = View.VISIBLE
         }
+        header.addView(badge, LinearLayout.LayoutParams(dp(38), dp(38)))
         header.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(settingsBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
         col.addView(header)
@@ -240,21 +263,21 @@ class MainActivity : AppCompatActivity() {
         // Card 1: Select Movie
         val card1 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassBg("#CC111622", "#1FFFFFFF")
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = glassBg("#CC111622", "#22FFFFFF", radiusDp = 16)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         card1.addView(sectionLabel("1. SELECT MOVIE (OFFLINE)"))
-        val pickBtn = createGlassButton("Select Movie from Phone", primary = false, active = true) {
+        val pickBtn = createGlassButton("Select Movie from Phone", active = true) {
             pickMovieLauncher.launch(arrayOf("*/*"))
         }
-        card1.addView(pickBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
-            topMargin = dp(8)
+        card1.addView(pickBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply {
+            topMargin = dp(10)
         })
         homeMovieLabel = TextView(this).apply {
             text = "No movie selected (supports .mp4, .mkv & extensionless files)"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(8), 0, dp(6))
+            setPadding(0, dp(10), 0, dp(8))
         }
         card1.addView(homeMovieLabel)
 
@@ -269,7 +292,7 @@ class MainActivity : AppCompatActivity() {
         }
         val pickSrtBtn = createGlassButton("Pick .SRT") { pickSubLauncher.launch(arrayOf("*/*")) }
         subRow.addView(homeSubLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        subRow.addView(pickSrtBtn, LinearLayout.LayoutParams(dp(92), dp(32)))
+        subRow.addView(pickSrtBtn, LinearLayout.LayoutParams(dp(92), dp(34)))
         card1.addView(subRow)
         col.addView(card1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(14)
@@ -278,8 +301,8 @@ class MainActivity : AppCompatActivity() {
         // Card 2: Presets & Calibration
         val card2 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassBg("#CC111622", "#1FFFFFFF")
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = glassBg("#CC111622", "#22FFFFFF", radiusDp = 16)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         card2.addView(sectionLabel("2. PIXEL 9a + JIODIVE PRESETS"))
         val presetRow = LinearLayout(this).apply {
@@ -287,40 +310,28 @@ class MainActivity : AppCompatActivity() {
         }
         val p1Btn = createGlassButton("Pixel 9a First Preset", active = true) { applyPixel9aFirstPreset() }
         val p2Btn = createGlassButton("Far-Lens HD") { applyFarLensPreset() }
-        presetRow.addView(p1Btn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
-        presetRow.addView(p2Btn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        presetRow.addView(p1Btn, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        presetRow.addView(p2Btn, LinearLayout.LayoutParams(0, dp(40), 1f))
         card2.addView(presetRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-            bottomMargin = dp(10)
+            topMargin = dp(10)
+            bottomMargin = dp(12)
         })
 
-        homeScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
-        homeScaleSeek = SeekBar(this).apply {
-            max = 35
-            progress = 10
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                val pct = 60 + p
-                renderer.screenScale = pct / 100f
-                homeScaleLabel.text = "JioDive Safe Screen Size: $pct%"
-            })
+        homeScaleLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f; setPadding(0, dp(4), 0, dp(2)) }
+        homeScaleSeek = createTintedSeekBar(35, 10, "#38BDF8") { p ->
+            val pct = 60 + p
+            renderer.screenScale = pct / 100f
+            homeScaleLabel.text = "JioDive Safe Screen Size: $pct%"
         }
-        homeIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f }
-        homeIpdSeek = SeekBar(this).apply {
-            max = 180
-            progress = 90
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                renderer.inwardShiftNorm = p / 1212f
-                homeIpdLabel.text = "Eye Inward IPD Shift: +$p px"
-            })
+        homeIpdLabel = TextView(this).apply { setTextColor(Color.parseColor("#7DD3FC")); textSize = 11f; setPadding(0, dp(8), 0, dp(2)) }
+        homeIpdSeek = createTintedSeekBar(180, 90, "#38BDF8") { p ->
+            renderer.inwardShiftNorm = p / 1212f
+            homeIpdLabel.text = "Eye Inward IPD Shift: +$p px"
         }
-        homeWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 11f }
-        homeWarpSeek = SeekBar(this).apply {
-            max = 25
-            progress = 14
-            setOnSeekBarChangeListener(simpleSeek { p ->
-                renderer.barrelStrength = p / 100f
-                homeWarpLabel.text = "YouTube VR Barrel Warp: $p%"
-            })
+        homeWarpLabel = TextView(this).apply { setTextColor(Color.parseColor("#FBBF24")); textSize = 11f; setPadding(0, dp(8), 0, dp(2)) }
+        homeWarpSeek = createTintedSeekBar(25, 14, "#F59E0B") { p ->
+            renderer.barrelStrength = p / 100f
+            homeWarpLabel.text = "YouTube VR Barrel Warp: $p%"
         }
         homeZoomBtn = createGlassButton("Framing: Fit Full") {
             renderer.cinemaZoom = !renderer.cinemaZoom
@@ -333,8 +344,8 @@ class MainActivity : AppCompatActivity() {
         card2.addView(homeIpdSeek)
         card2.addView(homeWarpLabel)
         card2.addView(homeWarpSeek)
-        card2.addView(homeZoomBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply {
-            topMargin = dp(8)
+        card2.addView(homeZoomBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply {
+            topMargin = dp(12)
         })
         col.addView(card2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(14)
@@ -347,7 +358,7 @@ class MainActivity : AppCompatActivity() {
             isEnabled = false
             alpha = 0.45f
         }
-        col.addView(startVrBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+        col.addView(startVrBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply {
             topMargin = dp(18)
         })
 
@@ -826,11 +837,22 @@ class MainActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun glassBg(fillHex: String, strokeHex: String): GradientDrawable = GradientDrawable().apply {
+    private fun glassBg(fillHex: String, strokeHex: String, radiusDp: Int = 10): GradientDrawable = GradientDrawable().apply {
         setColor(Color.parseColor(fillHex))
         setStroke(dp(1), Color.parseColor(strokeHex))
-        cornerRadius = dp(10).toFloat()
+        cornerRadius = dp(radiusDp).toFloat()
     }
+
+    private fun createTintedSeekBar(maxVal: Int, initVal: Int, accentHex: String, onChanged: (Int) -> Unit): SeekBar =
+        SeekBar(this).apply {
+            max = maxVal
+            progress = initVal
+            val tint = ColorStateList.valueOf(Color.parseColor(accentHex))
+            progressTintList = tint
+            thumbTintList = tint
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#33FFFFFF"))
+            setOnSeekBarChangeListener(simpleSeek(onChanged))
+        }
 
     private fun simpleSeek(onChanged: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
         override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
